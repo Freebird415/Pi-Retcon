@@ -3,13 +3,13 @@ setlocal
 pushd "%~dp0" || exit /b 1
 where python >nul 2>nul
 if errorlevel 1 goto use_launcher
-python -m pi_session_editor %*
+python -m pi_retcon %*
 goto done
 
 :use_launcher
 where py >nul 2>nul
 if errorlevel 1 goto no_python
-py -3 -m pi_session_editor %*
+py -3 -m pi_retcon %*
 goto done
 
 :no_python

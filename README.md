@@ -1,4 +1,4 @@
-<h1 align="center">Pi Session Editor</h1>
+<h1 align="center">Pi-Retcon</h1>
 
 <p align="center"><strong>See what Pi remembers.</strong><br>Inspect a local conversation, edit a copy, and replay it in Pi.</p>
 
@@ -6,13 +6,13 @@
   <strong>English</strong> · <a href="docs/README.zh-CN.md">简体中文</a> · <a href="docs/porting.md">Porting guide</a>
 </p>
 
-<p align="center"><img src="docs/assets/project-badges.svg" alt="Python 3.11+, local only, Pi JSONL"></p>
+<p align="center"><img src="docs/assets/project-badges.svg" alt="Python 3.11+, local only, Pi JSONL, MIT license"></p>
 
-<p align="center"><img src="docs/assets/editor-preview.png" alt="Pi Session Editor showing a synthetic conversation, a green edited turn, and separate editors for user input and agent reply" width="900"></p>
+<p align="center"><img src="docs/assets/editor-preview.png" alt="Pi-Retcon showing a synthetic conversation, a green edited turn, and separate editors for user input and agent reply" width="900"></p>
 
 ## What is it?
 
-Pi Session Editor is a local browser UI for [Pi](https://github.com/earendil-works/pi) session files. It groups conversation records into a turn-by-turn timeline and lets you make a separate copy to test how a change to the stored history affects what Pi passes to the model. The editor makes no model API calls.
+Pi-Retcon is a local browser UI for [Pi](https://github.com/earendil-works/pi) session files. It groups conversation records into a turn-by-turn timeline and lets you make a separate copy to test how a change to the stored history affects what Pi passes to the model. The editor makes no model API calls.
 
 | Feature | What you can do |
 | --- | --- |
@@ -26,13 +26,15 @@ Pi Session Editor is a local browser UI for [Pi](https://github.com/earendil-wor
 
 Requires **Python 3.11+** and a recent browser. No `pip` or `npm` dependencies. Pi is required only if you want to reopen the copy in Pi.
 
-**Windows:** double-click `start.bat`. Or run the following from the repository root:
+Clone [Freebird415/Pi-Retcon](https://github.com/Freebird415/Pi-Retcon) or download the repository as a ZIP. On **Windows**, double-click `start.bat`. Or run these commands:
 
 ```sh
-python -m pi_session_editor
+git clone https://github.com/Freebird415/Pi-Retcon.git
+cd Pi-Retcon
+python -m pi_retcon
 ```
 
-The editor opens at `http://127.0.0.1:8765/`. To set another port or skip launching the browser: `python -m pi_session_editor --port 9000 --no-open`.
+The editor opens at `http://127.0.0.1:8765/`. To set another port or skip launching the browser: `python -m pi_retcon --port 9000 --no-open`.
 
 1. Open a file from the **Session library**, or paste the path to your own `.jsonl`.
 2. Edit a turn, then choose **Save as** (`Ctrl+S` / `⌘S`). **Save alongside source** keeps the original workspace and adds `_edited` to the filename. **Custom save** asks for the workspace first, then the destination and filename.
@@ -54,7 +56,7 @@ The file stores more than the model sees. Pi follows the active branch and can r
 ## Repository layout
 
 ```text
-pi_session_editor/       Python server and entry point
+pi_retcon/               Python server and entry point
   web/                   HTML, JavaScript, and interface translations
 docs/                    Chinese README, porting guides, and preview assets
 tests/                   Regression tests using synthetic sessions
@@ -63,4 +65,6 @@ start.bat                Windows launcher
 
 Run `python -m unittest -v` from the repository root. The preview above also uses a synthetic conversation. Keep real session files and credentials out of issue reports and commits.
 
-**Release status:** prepared for publication; the project license has not yet been selected.
+## License
+
+[MIT](LICENSE).

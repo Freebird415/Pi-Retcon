@@ -1,6 +1,6 @@
 # Porting the local session editor idea
 
-[简体中文](porting.zh-CN.md) · [Back to Pi Session Editor](../README.md)
+[简体中文](porting.zh-CN.md) · [Back to Pi-Retcon](../README.md)
 
 An agent **harness** is the application around a model: it stores sessions, builds requests, and handles tools and workspaces. This guide explains how to build a local editor for another open-source harness, **when that harness actually uses a local artifact as the source of replay**. This repository implements Pi only; it is not a generic JSONL compatibility layer.
 

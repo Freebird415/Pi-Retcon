@@ -1,7 +1,6 @@
 'use strict';
 
 const english = {
-  'Pi 会话编辑器': 'Pi Session Editor',
   '界面语言': 'Interface language',
   '文件或目录路径': 'File or folder path',
   '粘贴 JSONL 文件或目录路径': 'Paste a JSONL file or folder path',
@@ -54,9 +53,10 @@ const english = {
   '选择此目录': 'Select this folder', '没有子目录。': 'No subfolders.', '正在读取目录…': 'Loading folders…',
 };
 
+const LANGUAGE_KEY = 'pi-retcon.language';
 let language = /^zh\b/i.test(navigator.language) ? 'zh' : 'en';
 try {
-  const saved = localStorage.getItem('pi-session-editor.language');
+  const saved = localStorage.getItem(LANGUAGE_KEY) ?? localStorage.getItem('pi-session-editor.language');
   if (saved === 'zh' || saved === 'en') language = saved;
 } catch { /* Private browsing may block storage. */ }
 
@@ -67,7 +67,6 @@ function t(key, values = {}) {
 
 function applyLanguage() {
   document.documentElement.lang = language === 'en' ? 'en' : 'zh-CN';
-  document.title = t('Pi 会话编辑器');
   document.querySelectorAll('[data-i18n]').forEach(el => { el.textContent = t(el.dataset.i18n); });
   document.querySelectorAll('[data-i18n-label]').forEach(el => { el.setAttribute('aria-label', t(el.dataset.i18nLabel)); });
   document.querySelectorAll('[data-i18n-placeholder]').forEach(el => { el.placeholder = t(el.dataset.i18nPlaceholder); });
@@ -75,6 +74,6 @@ function applyLanguage() {
 
 function setLanguage(value) {
   language = value === 'zh' ? 'zh' : 'en';
-  try { localStorage.setItem('pi-session-editor.language', language); } catch { /* Optional persistence. */ }
+  try { localStorage.setItem(LANGUAGE_KEY, language); } catch { /* Optional persistence. */ }
   applyLanguage();
 }

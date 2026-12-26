@@ -3,7 +3,7 @@ import unittest
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 
-from pi_session_editor.server import Handler
+from pi_retcon.server import Handler
 
 
 class AppAssetsTest(unittest.TestCase):
@@ -18,6 +18,8 @@ class AppAssetsTest(unittest.TestCase):
                 self.assertEqual(page.status, 200)
                 self.assertIn('text/html', page.getheader('Content-Type'))
                 html = page.read()
+                self.assertIn(b'<title>Pi-Retcon</title>', html)
+                self.assertIn(b'<h1>Pi-Retcon</h1>', html)
                 for asset in ('/app.js', '/i18n.js', '/save-dialog.js'):
                     with self.subTest(asset=asset):
                         self.assertIn(f'src="{asset}"'.encode(), html)

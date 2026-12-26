@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Pi session editor. Run with python -m pi_session_editor."""
+"""Pi-Retcon: a local editor for Pi sessions."""
 import argparse
 import json
 import os
@@ -392,13 +392,13 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog='python -m pi_retcon', description=__doc__)
     parser.add_argument('--port', default=8765, type=int)
     parser.add_argument('--no-open', action='store_true')
     args = parser.parse_args()
     with ThreadingHTTPServer(('127.0.0.1', args.port), Handler) as server:
         url = f'http://127.0.0.1:{server.server_port}'
-        print(f'Pi Session Editor: {url}', flush=True)
+        print(f'Pi-Retcon: {url}', flush=True)
         if not args.no_open:
             threading.Timer(0.3, webbrowser.open, args=(url,)).start()
         try:

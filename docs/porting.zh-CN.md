@@ -1,6 +1,6 @@
 # 把本地会话编辑的思路移植到其他 Harness
 
-[English](porting.md) · [返回 Pi 会话编辑器](README.zh-CN.md)
+[English](porting.md) · [返回 Pi-Retcon](README.zh-CN.md)
 
 **Harness** 是包在模型外面、负责会话存储、请求组装、工具与工作区管理的应用。这份指南说明如何给另一个开源 harness 做本地会话编辑器，前提是**它确实用本地数据恢复会话**。本仓库只实现了 Pi 的格式，不是通用 JSONL 转换器。
 

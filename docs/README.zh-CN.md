@@ -1,4 +1,4 @@
-<h1 align="center">Pi 会话编辑器</h1>
+<h1 align="center">Pi-Retcon</h1>
 
 <p align="center"><strong>看看 Pi 记住了什么。</strong><br>查看本地会话，编辑副本，再交给 Pi 继续。</p>
 
@@ -6,13 +6,13 @@
   <a href="../README.md">English</a> · <strong>简体中文</strong> · <a href="porting.zh-CN.md">移植指南</a>
 </p>
 
-<p align="center"><img src="assets/project-badges.svg" alt="Python 3.11+、仅本地运行、Pi JSONL"></p>
+<p align="center"><img src="assets/project-badges.svg" alt="Python 3.11+、仅本地运行、Pi JSONL、MIT 许可证"></p>
 
-<p align="center"><img src="assets/editor-preview.png" alt="使用合成对话演示 Pi 会话编辑器：已编辑的节点标为绿色，用户输入与 Agent 回复可分别修改" width="900"></p>
+<p align="center"><img src="assets/editor-preview.png" alt="使用合成对话演示 Pi-Retcon：已编辑的节点标为绿色，用户输入与 Agent 回复可分别修改" width="900"></p>
 
 ## 这是什么
 
-这是一个为 [Pi](https://github.com/earendil-works/pi) 制作的本地会话编辑器。它把会话文件按对话轮次排成时间轴，方便查看、编辑和另存副本，用来观察「磁盘上的历史」如何变成「下一次请求的上下文」。编辑器本身不会发起模型 API 请求。
+Pi-Retcon 是一个为 [Pi](https://github.com/earendil-works/pi) 制作的本地会话编辑器。它把会话文件按对话轮次排成时间轴，方便查看、编辑和另存副本，用来观察「磁盘上的历史」如何变成「下一次请求的上下文」。编辑器本身不会发起模型 API 请求。
 
 | 功能 | 用途 |
 | --- | --- |
@@ -26,10 +26,12 @@
 
 需要 **Python 3.11+** 和近期版本的浏览器，不需要安装 `pip` 或 `npm` 依赖。仅当你要在 Pi 中重开副本时，才需要安装 Pi。
 
-Windows 可双击 `start.bat`。也可在仓库根目录运行：
+克隆 [Freebird415/Pi-Retcon](https://github.com/Freebird415/Pi-Retcon) 或下载 ZIP 后，Windows 可双击 `start.bat`，也可以运行：
 
 ```sh
-python -m pi_session_editor
+git clone https://github.com/Freebird415/Pi-Retcon.git
+cd Pi-Retcon
+python -m pi_retcon
 ```
 
 默认网址是 `http://127.0.0.1:8765/`。可用 `--port 9000` 换端口，`--no-open` 禁止自动打开浏览器。
@@ -54,7 +56,7 @@ python -m pi_session_editor
 ## 仓库结构
 
 ```text
-pi_session_editor/       Python 服务和启动入口
+pi_retcon/               Python 服务和启动入口
   web/                   HTML、JavaScript 和界面翻译
 docs/                    中文文档、移植指南、演示素材
 tests/                   使用合成会话的回归测试
@@ -63,4 +65,6 @@ start.bat                Windows 启动脚本
 
 在仓库根目录运行 `python -m unittest -v`。上面的截图也使用合成会话；请不要把真实会话或凭据提交到仓库，也不要贴进问题报告。
 
-**发布状态：** 已完成发布准备，项目许可证尚未选定。
+## 许可证
+
+[MIT](../LICENSE)。

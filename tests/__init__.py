@@ -1,1 +1,1 @@
-"""Regression tests for Pi Session Editor."""
+"""Regression tests for Pi-Retcon."""
