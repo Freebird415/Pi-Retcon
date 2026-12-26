@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Pi session editor. Run with 启动.bat or python session_editor.py."""
+"""Local Pi session editor. Run with python -m pi_session_editor."""
 import argparse
 import json
 import os
@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(os.environ.get('PI_CODING_AGENT_DIR') or Path.home() / '.pi' / 'agent').expanduser().absolute() / 'sessions'
-APP = Path(__file__).resolve().parent
+WEB_ROOT = Path(__file__).resolve().parent / 'web'
 ASSETS = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'),
           '/i18n.js': ('i18n.js', 'text/javascript'), '/save-dialog.js': ('save-dialog.js', 'text/javascript')}
 REFS = {'compaction': 'firstKeptEntryId', 'context_edit': 'targetId',
@@ -327,7 +327,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if url.path in ASSETS:
                 filename, mime = ASSETS[url.path]
-                return self.send_body((APP / filename).read_bytes(), mime)
+                return self.send_body((WEB_ROOT / filename).read_bytes(), mime)
             if url.path == '/favicon.ico':
                 return self.send_body(b'', 'image/x-icon', 204)
             if url.path == '/api/list':
@@ -398,14 +398,10 @@ def main():
     args = parser.parse_args()
     with ThreadingHTTPServer(('127.0.0.1', args.port), Handler) as server:
         url = f'http://127.0.0.1:{server.server_port}'
-        print(f'Pi 会话编辑器：{url}', flush=True)
+        print(f'Pi Session Editor: {url}', flush=True)
         if not args.no_open:
             threading.Timer(0.3, webbrowser.open, args=(url,)).start()
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
-
-
-if __name__ == '__main__':
-    main()

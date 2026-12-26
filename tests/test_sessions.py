@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import session_editor as editor
+from pi_session_editor import server as editor
 
 
 class SessionExportTest(unittest.TestCase):
