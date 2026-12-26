@@ -21,7 +21,7 @@ jobs:
       - name: Build executable
         run: >
           pyinstaller --noconfirm --onefile --name Pi-Retcon
-          --add-data "pi_retcon/web;web" --paths .
+          --add-data "$env:GITHUB_WORKSPACE\pi_retcon\web;web" --paths .
           --distpath dist --workpath build --specpath build
           pi_retcon/__main__.py
       - name: Attach to release
