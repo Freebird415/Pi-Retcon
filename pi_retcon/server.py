@@ -5,6 +5,7 @@ import json
 import os
 import re
 import secrets
+import sys
 import threading
 import uuid
 import webbrowser
@@ -14,7 +15,10 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(os.environ.get('PI_CODING_AGENT_DIR') or Path.home() / '.pi' / 'agent').expanduser().absolute() / 'sessions'
-WEB_ROOT = Path(__file__).resolve().parent / 'web'
+if hasattr(sys, '_MEIPASS'):
+    WEB_ROOT = Path(sys._MEIPASS) / 'web'
+else:
+    WEB_ROOT = Path(__file__).resolve().parent / 'web'
 ASSETS = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'),
           '/i18n.js': ('i18n.js', 'text/javascript'), '/save-dialog.js': ('save-dialog.js', 'text/javascript')}
 REFS = {'compaction': 'firstKeptEntryId', 'context_edit': 'targetId',
@@ -391,12 +395,27 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(exc)
 
 
+class LocalHTTPServer(ThreadingHTTPServer):
+    # ThreadingHTTPServer inherits SO_REUSEADDR, which on Windows lets a second
+    # instance bind the same port instead of failing and picking the next one.
+    allow_reuse_address = False
+
+
+def bind_server(port, attempts=20):
+    for candidate in range(port, port + attempts):
+        try:
+            return LocalHTTPServer(('127.0.0.1', candidate), Handler)
+        except OSError:
+            if candidate == port + attempts - 1:
+                raise
+
+
 def main():
     parser = argparse.ArgumentParser(prog='python -m pi_retcon', description=__doc__)
     parser.add_argument('--port', default=8765, type=int)
     parser.add_argument('--no-open', action='store_true')
     args = parser.parse_args()
-    with ThreadingHTTPServer(('127.0.0.1', args.port), Handler) as server:
+    with bind_server(args.port) as server:
         url = f'http://127.0.0.1:{server.server_port}'
         print(f'Pi-Retcon: {url}', flush=True)
         if not args.no_open:

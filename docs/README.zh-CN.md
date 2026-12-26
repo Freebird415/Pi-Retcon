@@ -1,6 +1,6 @@
 <h1 align="center">Pi-Retcon</h1>
 
-<p align="center"><strong>看看 Pi 记住了什么。</strong><br>查看本地会话，编辑副本，再交给 Pi 继续。</p>
+<p align="center"><strong>后来的一切，都有前文。</strong><br>翻阅 Pi 的会话旧稿，在副本中修订与续写。</p>
 
 <p align="center">
   <a href="../README.md">English</a> · <strong>简体中文</strong> · <a href="porting.zh-CN.md">移植指南</a>
@@ -26,7 +26,7 @@ Pi-Retcon 是一个为 [Pi](https://github.com/earendil-works/pi) 制作的本�
 
 需要 **Python 3.11+** 和近期版本的浏览器，不需要安装 `pip` 或 `npm` 依赖。仅当你要在 Pi 中重开副本时，才需要安装 Pi。
 
-克隆 [Freebird415/Pi-Retcon](https://github.com/Freebird415/Pi-Retcon) 或下载 ZIP 后，Windows 可双击 `start.bat`，也可以运行：
+**Windows 用户不装 Python 也能用：** 从 [Releases](https://github.com/Freebird415/Pi-Retcon/releases) 下载 `Pi-Retcon.exe`，双击后编辑器会在浏览器打开。或者从源码运行：克隆 [Freebird415/Pi-Retcon](https://github.com/Freebird415/Pi-Retcon) 或下载 ZIP，Windows 上双击 `start.bat`，也可以运行：
 
 ```sh
 git clone https://github.com/Freebird415/Pi-Retcon.git
@@ -51,7 +51,7 @@ python -m pi_retcon
 **磁盘内容不等于模型输入。** Pi 只重放当前分支，旧消息还可能被压缩摘要或后续的上下文编辑盖掉。改了磁盘上的一行，不一定会改变下一轮。可参考 [Pi 会话格式文档](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/session-format.md) 和[移植指南](porting.zh-CN.md)。
 
 > [!WARNING]
-> **仅用于本地 Agent 架构学习和实验，仅编辑自己所有或经授权的副本。** 篡改后的对话不能当作可信审计记录。修改可能导致会话无法继续、改变 Agent 行为，也可能暴露提示词、工具输出和文件内容。使用隔离的试验工作区，重开或分享前先检查。不要修改服务商签名或加密的字段，不要用于冒充、伪造记录或掩盖操作。编辑器是本地单用户工具，没有多用户鉴权，不要做端口转发或公网部署。
+> **仅用于本地 Agent 架构学习和实验，仅编辑自己所有或经授权的副本。** 篡改后的对话不能当作可信审计记录。修改可能导致会话无法继续、改变 Agent 行为，也可能暴露提示词、工具输出和文件内容。使用隔离的试验工作区，重开或分享前先检查。不要修改服务商签名或加密的字段，不要用于冒充、伪造记录或掩盖操作。编辑器是本地单用户工具，没有多用户鉴权，不要做端口转发或公网部署。本软件按“现状”提供，不作任何明示或暗示的担保，使用风险由使用者自行承担，作者不对使用本软件造成的任何损失或损害负责。
 
 ## 仓库结构
 

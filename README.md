@@ -1,6 +1,6 @@
 <h1 align="center">Pi-Retcon</h1>
 
-<p align="center"><strong>See what Pi remembers.</strong><br>Inspect a local conversation, edit a copy, and replay it in Pi.</p>
+<p align="center"><strong>Everything that follows has a backstory.</strong><br>Revisit Pi's conversation history, revise a copy, and write on.</p>
 
 <p align="center">
   <strong>English</strong> · <a href="docs/README.zh-CN.md">简体中文</a> · <a href="docs/porting.md">Porting guide</a>
@@ -26,7 +26,7 @@ Pi-Retcon is a local browser UI for [Pi](https://github.com/earendil-works/pi) s
 
 Requires **Python 3.11+** and a recent browser. No `pip` or `npm` dependencies. Pi is required only if you want to reopen the copy in Pi.
 
-Clone [Freebird415/Pi-Retcon](https://github.com/Freebird415/Pi-Retcon) or download the repository as a ZIP. On **Windows**, double-click `start.bat`. Or run these commands:
+**Windows users can skip Python entirely:** download `Pi-Retcon.exe` from [Releases](https://github.com/Freebird415/Pi-Retcon/releases), double-click it, and the editor opens in the browser. Or run from source — clone [Freebird415/Pi-Retcon](https://github.com/Freebird415/Pi-Retcon) or download the repository as a ZIP, then double-click `start.bat` on **Windows**, or run:
 
 ```sh
 git clone https://github.com/Freebird415/Pi-Retcon.git
@@ -51,7 +51,7 @@ The session file’s `cwd` tells Pi which workspace to use; it is independent of
 The file stores more than the model sees. Pi follows the active branch and can replace older history with a compaction summary or apply a later context edit. Changing a line in the file may therefore have no effect on the next request. See [Pi's session format](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/session-format.md) and the [porting guide](docs/porting.md) for a way to verify that distinction.
 
 > [!WARNING]
-> **For learning and testing agent architecture on sessions you own or have permission to edit.** An edited transcript is not a trustworthy audit record. Editing can break replay, change an agent’s behavior, or expose sensitive prompts, tool output, and file contents. Use a scratch workspace and review a copy before opening it in Pi or sharing it. Do not edit provider-signed or encrypted fields, or use the editor to impersonate someone or falsify a record. The local editor has no multi-user authentication: do not expose it over a network or port forward.
+> **For learning and testing agent architecture on sessions you own or have permission to edit.** An edited transcript is not a trustworthy audit record. Editing can break replay, change an agent’s behavior, or expose sensitive prompts, tool output, and file contents. Use a scratch workspace and review a copy before opening it in Pi or sharing it. Do not edit provider-signed or encrypted fields, or use the editor to impersonate someone or falsify a record. The local editor has no multi-user authentication: do not expose it over a network or port forward. The software is provided “as is”, without warranty of any kind; you use it at your own risk, and the authors are not liable for any loss or damage arising from its use.
 
 ## Repository layout
 
