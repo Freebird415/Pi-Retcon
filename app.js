@@ -8,13 +8,15 @@ const trim = (text, limit = 28) => {
   return chars.slice(0, limit).join('') + (chars.length > limit ? '…' : '');
 };
 let libraryQuery = '';
+let libraryData = null;
 let navigation = 0;
 let state = null;
 let lastExport = '';
 
 async function api(path, data) {
-  const response = await fetch(path, data === undefined ? {} : {
-    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(data),
+  const headers = {'Accept-Language': language};
+  const response = await fetch(path, data === undefined ? {headers} : {
+    method: 'POST', headers: {...headers, 'Content-Type':'application/json'}, body: JSON.stringify(data),
   });
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || response.statusText);
@@ -27,7 +29,7 @@ function notice(text = '') {
 }
 function show(view) { $('library').hidden = view !== 'library'; $('editor').hidden = view !== 'editor'; }
 function hasUnsaved() { return state && state.unsaved.size > 0; }
-function canLeave() { return !hasUnsaved() || confirm('还有修改未保存到桌面。确定离开这个会话？'); }
+function canLeave() { return !hasUnsaved() || confirm(t('还有修改未另存。确定离开这个会话？')); }
 
 window.addEventListener('beforeunload', event => {
   if (hasUnsaved()) { event.preventDefault(); event.returnValue = ''; }
@@ -35,7 +37,7 @@ window.addEventListener('beforeunload', event => {
 window.addEventListener('keydown', event => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && !$('editor').hidden && !$('split-dialog').open) {
     event.preventDefault();
-    save();
+    if (!$('save-dialog').open && !$('folders-dialog').open) openSaveDialog();
   }
 });
 
@@ -54,35 +56,48 @@ async function browse(query = '', prompt = true) {
     libraryQuery = query;
     show('library');
     $('location').value = data.dir;
-    const files = data.files.map(file => {
-      const time = new Date(file.mtime * 1000).toLocaleString('zh-CN', {hour12:false});
-      return `<li><button class="file" data-file="${esc(file.path)}"><span class="file-code" aria-hidden="true">JSONL</span><span><strong>${esc(file.preview || file.name)}</strong><small>${esc(file.preview ? file.name : '无用户消息')}</small></span><small>${esc(time)} · ${sizeText(file.size)}</small></button></li>`;
-    }).join('');
-    const dirs = data.dirs.map(dir => `<li><button class="file" data-dir="${esc(dir.path)}"><span class="file-code" aria-hidden="true">DIR</span><strong>${esc(dir.name)}</strong></button></li>`).join('');
-    const options = data.files.map(file => `<option value="${esc(file.path)}">${esc(file.preview ? `${file.preview} · ${file.name}` : file.name)}</option>`).join('');
-    $('library').innerHTML = `<h2>文件</h2><div class="lineup library-tools">
-      ${data.parent ? `<button data-dir="${esc(data.parent)}">‹ 上一级</button>` : ''}
-      <input type="search" id="filter" aria-label="筛选文件" placeholder="筛选当前目录">
-      <small>${data.files.length} 个会话 · ${data.dirs.length} 个目录</small></div>
-      <p id="no-files" class="dim" ${files || dirs ? 'hidden' : ''}>这里找不到匹配的文件或目录。</p>
-      <ul class="files" id="file-list">${files}${dirs}</ul>
-      ${data.files.length > 1 ? `<details><summary>合并两个会话</summary><form id="merge-form" class="lineup split">
-        <label>前段 <select id="merge-a">${options}</select></label><label>后段 <select id="merge-b">${options}</select></label><button class="primary">合并到桌面</button></form></details>` : ''}`;
-    $('filter').addEventListener('input', event => {
-      const needle = event.target.value.trim().toLowerCase();
-      let matches = 0;
-      for (const li of $('file-list').children) {
-        li.hidden = !li.textContent.toLowerCase().includes(needle);
-        matches += Number(!li.hidden);
-      }
-      $('no-files').hidden = matches > 0;
-    });
-    if ($('merge-form')) {
-      $('merge-b').selectedIndex = 1;
-      $('merge-form').addEventListener('submit', merge);
-    }
+    libraryData = data;
+    renderLibrary(data);
     window.scrollTo(0, 0);
   } catch (error) { if (request === navigation) notice(error.message); }
+}
+
+function renderLibrary(data, preserve = false) {
+  const filter = preserve ? $('filter')?.value : '';
+  const previous = preserve && $('merge-form') ? [$('merge-a').value, $('merge-b').value, $('merge-form').closest('details').open] : null;
+  const files = data.files.map(file => {
+    const time = new Date(file.mtime * 1000).toLocaleString(document.documentElement.lang, {hour12:false});
+    return `<li><button class="file" data-file="${esc(file.path)}"><span class="file-code" aria-hidden="true">JSONL</span><span><strong>${esc(file.preview || file.name)}</strong><small>${esc(file.preview ? file.name : t('无用户消息'))}</small></span><small>${esc(time)} · ${sizeText(file.size)}</small></button></li>`;
+  }).join('');
+  const dirs = data.dirs.map(dir => `<li><button class="file" data-dir="${esc(dir.path)}"><span class="file-code" aria-hidden="true">DIR</span><strong>${esc(dir.name)}</strong></button></li>`).join('');
+  const options = data.files.map(file => `<option value="${esc(file.path)}">${esc(file.preview ? `${file.preview} · ${file.name}` : file.name)}</option>`).join('');
+  $('library').innerHTML = `<h2>${t('文件')}</h2><div class="lineup library-tools">
+    ${data.parent ? `<button data-dir="${esc(data.parent)}">${t('‹ 上一级')}</button>` : ''}
+    <input type="search" id="filter" aria-label="${t('筛选文件')}" placeholder="${t('筛选当前目录')}">
+    <small>${t('{n} 个会话 · {m} 个目录', {n:data.files.length, m:data.dirs.length})}</small></div>
+    <p id="no-files" class="dim">${t('这里找不到匹配的文件或目录。')}</p>
+    <ul class="files" id="file-list">${files}${dirs}</ul>
+    ${data.files.length > 1 ? `<details><summary>${t('合并两个会话')}</summary><form id="merge-form" class="lineup split">
+      <label>${t('前段')} <select id="merge-a">${options}</select></label><label>${t('后段')} <select id="merge-b">${options}</select></label><button class="primary">${t('合并到桌面')}</button></form></details>` : ''}`;
+  const search = $('filter');
+  function filterList() {
+    const needle = search.value.trim().toLowerCase();
+    let matches = 0;
+    for (const li of $('file-list').children) {
+      li.hidden = !li.textContent.toLowerCase().includes(needle);
+      matches += Number(!li.hidden);
+    }
+    $('no-files').hidden = matches > 0;
+  }
+  search.value = filter || '';
+  filterList();
+  search.addEventListener('input', filterList);
+  if ($('merge-form')) {
+    if (previous) {
+      [$('merge-a').value, $('merge-b').value, $('merge-form').closest('details').open] = previous;
+    } else $('merge-b').selectedIndex = 1;
+    $('merge-form').addEventListener('submit', merge);
+  }
 }
 
 function parse(raw) {
@@ -96,7 +111,7 @@ function isUser(entry) { return entry?.type === 'message' && entry.message?.role
 function userPreview(entry) {
   const content = entry?.message?.content;
   const text = typeof content === 'string' ? content : Array.isArray(content) ? content.filter(b => b?.type === 'text').map(b => b.text).join(' ') : '';
-  return trim(text) || '（没有文字输入）';
+  return trim(text) || t('（没有文字输入）');
 }
 
 function groupEntries(entries, lines) {
@@ -126,7 +141,8 @@ async function openFile(path, prompt = true) {
     const data = await api('/api/file?path=' + encodeURIComponent(path));
     if (request !== navigation) return;
     const entries = data.lines.map(parse);
-    state = {...data, entries, ...groupEntries(entries, data.lines), active:-1, edits:new Map(), saved:new Map(), unsaved:new Set(), saving:false};
+    const originalWorkspace = typeof entries[0]?.cwd === 'string' ? entries[0].cwd : '';
+    state = {...data, originalWorkspace, entries, ...groupEntries(entries, data.lines), active:-1, edits:new Map(), saved:new Map(), unsaved:new Set(), saving:false};
     $('location').value = data.path;
     $('file-name').textContent = data.path.split(/[/\\]/).at(-1);
     $('file-name').title = data.path;
@@ -141,7 +157,7 @@ async function openFile(path, prompt = true) {
 
 function renderRail() {
   $('rail').innerHTML = state.rounds.filter(r => r.end >= r.first || state.rounds.length === 1).map(r =>
-    `<button class="node" data-round="${r.number}"><span class="node-label">${r.number ? String(r.number).padStart(2,'0') : '设置'}</span></button>`).join('');
+    `<button class="node" data-round="${r.number}"><span class="node-label">${r.number ? String(r.number).padStart(2,'0') : t('设置')}</span></button>`).join('');
   state.nodes = new Map([...$('rail').children].map(node => [Number(node.dataset.round), node]));
   for (const number of state.nodes.keys()) updateNode(number);
   const empty = state.rounds.length < 2;
@@ -153,8 +169,8 @@ function renderRail() {
 
 function nodeDescription(number) {
   const round = state.rounds[number];
-  const title = number ? `第 ${number} 轮 · ${userPreview(state.entries[round.first])}` : '会话设置 · 会话头与初始配置';
-  return title + (round.changed ? ' · 已修改' : '');
+  const title = number ? `${t('第 {n} 轮', {n:number})} · ${userPreview(state.entries[round.first])}` : t('会话设置 · 会话头与初始配置');
+  return title + (round.changed ? ` · ${t('已修改')}` : '');
 }
 
 function updateNode(number) {
@@ -214,9 +230,9 @@ const names = {session:'会话头', model_change:'模型切换', thinking_level_
 const roles = {user:'用户输入', assistant:'Agent 消息', toolResult:'工具结果', system:'系统提示'};
 
 function recordLabel(entry) {
-  if (!entry) return 'JSON 需要修正';
-  if (entry.type === 'message') return roles[entry.message?.role] || entry.message?.role || '消息';
-  return Object.hasOwn(names, entry.type) ? names[entry.type] : entry.type;
+  if (!entry) return t('JSON 需要修正');
+  if (entry.type === 'message') return Object.hasOwn(roles, entry.message?.role) ? t(roles[entry.message.role]) : entry.message?.role || t('消息');
+  return Object.hasOwn(names, entry.type) ? t(names[entry.type]) : entry.type;
 }
 
 function recordHint(entry) {
@@ -236,13 +252,13 @@ function fieldsFor(entry) {
   if (message) {
     const role = message.role;
     const open = role === 'user' || role === 'assistant';
-    if (typeof message.content === 'string') add('正文', ['message','content'], message.content, open);
+    if (typeof message.content === 'string') add(t('正文'), ['message','content'], message.content, open);
     if (Array.isArray(message.content)) message.content.forEach((block, index) => {
       const path = ['message','content',index];
-      if (block?.type === 'text') add(role === 'assistant' ? 'Agent 回复' : '正文', [...path,'text'], block.text, open);
-      if (block?.type === 'thinking') add('Agent 思考', [...path,'thinking'], block.thinking, false,
-        block.thinkingSignature ? '带签名；修改后部分模型可能不接受。' : '');
-      if (block?.type === 'toolCall' || block?.type === 'toolUse') add('工具调用 · 名称', [...path,'name'], block.name);
+      if (block?.type === 'text') add(t(role === 'assistant' ? 'Agent 回复' : '正文'), [...path,'text'], block.text, open);
+      if (block?.type === 'thinking') add(t('Agent 思考'), [...path,'thinking'], block.thinking, false,
+        block.thinkingSignature ? t('带签名；修改后部分模型可能不接受。') : '');
+      if (block?.type === 'toolCall' || block?.type === 'toolUse') add(t('工具调用 · 名称'), [...path,'name'], block.name);
     });
     if (role === 'system' && message.sections && typeof message.sections === 'object') {
       for (const [key, value] of Object.entries(message.sections)) add(key, ['message','sections',key], value);
@@ -250,7 +266,7 @@ function fieldsFor(entry) {
   } else if (entry) {
     const key = {compaction:'summary', branch_summary:'summary', custom_message:'content', label:'label',
       model_change:'modelId', thinking_level_change:'thinkingLevel', context_edit:'replacement'};
-    if (Object.hasOwn(key, entry.type)) add('内容', [key[entry.type]], entry[key[entry.type]]);
+    if (Object.hasOwn(key, entry.type)) add(t('内容'), [key[entry.type]], entry[key[entry.type]]);
   }
   return fields;
 }
@@ -260,15 +276,15 @@ function recordHTML(i, rawMode = false) {
   const fields = fieldsFor(entry);
   const raw = rawMode || !fields.length;
   const changed = state.edits.has(i);
-  const content = raw ? `<details class="part" ${rawMode || !entry ? 'open' : ''}><summary><b>完整 JSON</b></summary><div class="part-body">
-    <textarea class="raw" rows="9" aria-label="条目 ${i} 的完整 JSON" data-raw="${i}" spellcheck="false">\n${esc(state.edits.get(i) ?? state.lines[i])}</textarea>
-    <small class="warn" data-invalid ${entry ? 'hidden' : ''}>请输入包含 type 字段的有效 JSON 对象。</small></div></details>` : fields.map((field, j) => `
+  const content = raw ? `<details class="part" ${rawMode || !entry ? 'open' : ''}><summary><b>${t('完整 JSON')}</b></summary><div class="part-body">
+    <textarea class="raw" rows="9" aria-label="${t('条目 {n} 的完整 JSON', {n:i})}" data-raw="${i}" spellcheck="false">\n${esc(state.edits.get(i) ?? state.lines[i])}</textarea>
+    <small class="warn" data-invalid ${entry ? 'hidden' : ''}>${t('请输入包含 type 字段的有效 JSON 对象。')}</small></div></details>` : fields.map((field, j) => `
     <details class="part" ${field.open ? 'open' : ''}><summary><b>${esc(field.title)}</b>${field.warn ? `<small class="warn">${esc(field.warn)}</small>` : ''}</summary>
-    <div class="part-body"><textarea rows="${Math.max(2, Math.min(12, Math.ceil(field.value.length / 100) + field.value.split('\n').length - 1))}" data-field="${j}" aria-label="条目 ${i} · ${esc(field.title)}" spellcheck="false">\n${esc(field.value)}</textarea></div></details>`).join('');
+    <div class="part-body"><textarea rows="${Math.max(2, Math.min(12, Math.ceil(field.value.length / 100) + field.value.split('\n').length - 1))}" data-field="${j}" aria-label="${esc(t('条目 {n} · {field}', {n:i, field:field.title}))}" spellcheck="false">\n${esc(field.value)}</textarea></div></details>`).join('');
   return `<article class="record${changed ? ' changed' : ''}" data-entry="${i}"><div class="lineup record-head">
-    <div class="lineup"><h3>${esc(recordLabel(entry))}</h3><small>${esc(recordHint(entry))}</small><small class="mono">#${i}</small>${state.contextNotes.has(i) ? `<small class="warn">${state.contextNotes.get(i)}</small>` : ''}<small class="record-badge" ${changed ? '' : 'hidden'}>已修改</small></div>
-    <div class="lineup"><button type="button" data-reset ${changed ? '' : 'hidden'}>还原</button>
-    ${fields.length || rawMode ? `<button type="button" data-toggle="${raw ? 'form' : 'raw'}" ${!entry ? 'disabled' : ''}>${raw ? '返回表单' : '编辑 JSON'}</button>` : ''}</div>
+    <div class="lineup"><h3>${esc(recordLabel(entry))}</h3><small>${esc(recordHint(entry))}</small><small class="mono">#${i}</small>${state.contextNotes.has(i) ? `<small class="warn">${t(state.contextNotes.get(i))}</small>` : ''}<small class="record-badge" ${changed ? '' : 'hidden'}>${t('已修改')}</small></div>
+    <div class="lineup"><button type="button" data-reset ${changed ? '' : 'hidden'}>${t('还原')}</button>
+    ${fields.length || rawMode ? `<button type="button" data-toggle="${raw ? 'form' : 'raw'}" ${!entry ? 'disabled' : ''}>${t(raw ? '返回表单' : '编辑 JSON')}</button>` : ''}</div>
     </div>${content}</article>`;
 }
 
@@ -296,29 +312,33 @@ function getContextNotes() {
   return notes;
 }
 
-function renderRound() {
+function renderRound(preserve = false) {
+  const prior = new Map(preserve ? [...$('round').querySelectorAll('.record')].map(card => [Number(card.dataset.entry), {
+    raw: card.querySelector('[data-toggle="form"]') !== null, open: [...card.querySelectorAll('details')].map(part => part.open),
+  }]) : []);
   state.contextNotes = getContextNotes();
   const number = state.active;
   const round = state.rounds[number];
   const stamp = state.entries[round.first]?.timestamp;
-  const time = typeof stamp === 'string' && !Number.isNaN(Date.parse(stamp)) ? new Date(stamp).toLocaleString('zh-CN', {hour12:false}) : '';
+  const time = typeof stamp === 'string' && !Number.isNaN(Date.parse(stamp)) ? new Date(stamp).toLocaleString(document.documentElement.lang, {hour12:false}) : '';
   let content = '';
-  for (let i = round.first; i <= round.end; i++) content += recordHTML(i);
+  for (let i = round.first; i <= round.end; i++) content += recordHTML(i, prior.get(i)?.raw);
   $('round').innerHTML = `<div class="lineup round-head"><div>
-    <h2>${number ? `第 ${number} 轮` : '会话设置'}</h2><p class="dim">${[time, `${round.end - round.first + 1} 条记录`].filter(Boolean).join(' · ')}</p></div>
-    <div class="lineup"><button id="prev-round" ${number <= 1 ? 'disabled' : ''}>‹ 上一轮</button><button id="next-round" ${number >= state.rounds.length - 1 ? 'disabled' : ''}>下一轮 ›</button>
-    ${content ? '<button id="fold-round">收起内容</button>' : ''}</div></div>
-    ${content || '<p class="dim">这个文件没有会话条目。</p>'}`;
+    <h2>${number ? t('第 {n} 轮', {n:number}) : t('会话设置')}</h2><p class="dim">${[time, t('条目：{n}', {n:round.end - round.first + 1})].filter(Boolean).join(' · ')}</p></div>
+    <div class="lineup"><button id="prev-round" ${number <= 1 ? 'disabled' : ''}>${t('‹ 上一轮')}</button><button id="next-round" ${number >= state.rounds.length - 1 ? 'disabled' : ''}>${t('下一轮 ›')}</button>
+    ${content ? '<button id="fold-round"></button>' : ''}</div></div>
+    ${content || `<p class="dim">${t('这个文件没有会话条目。')}</p>`}`;
+  for (const [i, saved] of prior) $('round').querySelectorAll(`[data-entry="${i}"] details`).forEach((part, j) => { part.open = saved.open[j] ?? part.open; });
   updateFoldButton();
 }
 
 function updateFoldButton() {
-  if ($('fold-round')) $('fold-round').textContent = $('round').querySelector('details[open]') ? '收起内容' : '展开内容';
+  if ($('fold-round')) $('fold-round').textContent = t($('round').querySelector('details[open]') ? '收起内容' : '展开内容');
 }
 
 function updateCounts() {
   const changedRounds = state.rounds.filter(r => r.changed && r.number).length;
-  $('counts').textContent = `${state.rounds.length - 1} 轮${changedRounds ? ` · ${changedRounds} 轮已修改` : ''}${state.rounds[0].changed ? ' · 设置已修改' : ''}${hasUnsaved() ? ' · 未保存' : ''}`;
+  $('counts').textContent = [t('{n} 轮', {n:state.rounds.length - 1}), changedRounds && t('{n} 轮已修改', {n:changedRounds}), state.rounds[0].changed && t('设置已修改'), hasUnsaved() && t('未保存')].filter(Boolean).join(' · ');
 }
 
 function setDraft(i, raw, entry) {
@@ -392,8 +412,9 @@ function clickRound(event) {
 
 function publish(path) {
   lastExport = path;
-  $('result-path').textContent = `已保存：${path}`;
-  $('copy-command').textContent = '复制 Pi 打开命令';
+  $('result-path').textContent = t('已保存：{path}', {path});
+  $('copy-command').textContent = t('复制 Pi 打开命令');
+  $('open-copy').hidden = state?.path === path;
   $('result').hidden = false;
 }
 
@@ -401,28 +422,27 @@ function exportData(session) {
   return {path:session.path, revision:session.revision, changes:Object.fromEntries(session.edits)};
 }
 
-async function save() {
+async function save(options) {
   const session = state;
-  if (!session || session.saving) return;
+  if (!session || session.saving) return false;
   notice();
   session.saving = true;
-  $('save').disabled = true;
   const snapshot = new Map(session.edits);
   try {
-    const {path} = await api('/api/save', exportData(session));
-    if (state !== session) return;
+    const {path} = await api('/api/save', {...exportData(session), options});
+    if (state !== session) return false;
     session.saved = snapshot;
     session.unsaved = new Set([...new Set([...session.edits.keys(), ...snapshot.keys()])].filter(i => session.edits.get(i) !== snapshot.get(i)));
     updateCounts();
     publish(path);
-  } catch (error) { if (state === session) notice(error.message); }
-  finally { session.saving = false; if (state === session) $('save').disabled = false; }
+    return true;
+  } finally { session.saving = false; }
 }
 
 async function split(event) {
   event.preventDefault();
   const from = Number($('from').value), to = Number($('to').value);
-  if (to < from) { $('split-error').textContent = '结束轮次不能早于开始轮次。'; return; }
+  if (to < from) { $('split-error').textContent = t('结束轮次不能早于开始轮次。'); return; }
   $('split-error').textContent = '';
   $('export-split').disabled = true;
   try {
@@ -436,7 +456,7 @@ async function split(event) {
 async function merge(event) {
   event.preventDefault();
   const a = $('merge-a').value, b = $('merge-b').value;
-  if (a === b) { notice('请为前段和后段选择不同文件。'); return; }
+  if (a === b) { notice(t('请为前段和后段选择不同文件。')); return; }
   const button = event.submitter;
   if (button) button.disabled = true;
   notice();
@@ -481,7 +501,7 @@ $('jump-form').addEventListener('submit', event => {
   event.preventDefault();
   selectRound(Number($('jump-round').value), true);
 });
-$('save').onclick = save;
+$('save').onclick = () => openSaveDialog();
 $('split').onclick = () => {
   const number = Math.max(1, state.active);
   for (const id of ['from','to']) { $(id).value = number; $(id).max = state.rounds.length - 1; }
@@ -491,8 +511,27 @@ $('split').onclick = () => {
 $('split-form').addEventListener('submit', split);
 $('cancel-split').onclick = () => $('split-dialog').close();
 $('dismiss-result').onclick = () => { $('result').hidden = true; };
+$('open-copy').onclick = () => openFile(lastExport);
 $('copy-command').onclick = async () => {
-  try { await navigator.clipboard.writeText(`pi --session "${lastExport}"`); $('copy-command').textContent = '已复制'; }
-  catch { notice('复制失败，可手动复制保存路径。'); }
+  const windows = /Windows/i.test(navigator.userAgent);
+  const argument = `'${lastExport.replaceAll("'", windows ? "''" : "'\\''")}'`;
+  try { await navigator.clipboard.writeText(`pi --session ${argument}`); $('copy-command').textContent = t('已复制'); }
+  catch { notice(t('复制失败，可手动复制保存路径。')); }
 };
+$('language').value = language;
+$('language').onchange = event => {
+  setLanguage(event.target.value);
+  notice();
+  if (state) {
+    hideTip();
+    const scroll = $('rail-scroll').scrollLeft;
+    renderRail();
+    state.nodes.get(state.active)?.setAttribute('aria-current', 'true');
+    $('rail-scroll').scrollLeft = scroll;
+    renderRound(true);
+    updateCounts();
+    if (!$('result').hidden) publish(lastExport);
+  } else if (libraryData) renderLibrary(libraryData, true);
+};
+applyLanguage();
 browse('', false);

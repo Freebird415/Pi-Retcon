@@ -48,15 +48,39 @@
   .part-body{padding:0 .8rem .7rem} textarea{display:block;background:#16181b;width:100%;border:1px solid var(--line);border-radius:5px;resize:vertical;min-height:3.5rem;max-height:70vh;padding:.55rem .7rem;line-height:1.55;overflow-wrap:anywhere}
   textarea.raw{font:13px/1.55 var(--mono)} .raw-foot{justify-content:space-between;margin-top:.45rem}
   dialog{color:var(--ink);background:var(--base);border:1px solid var(--line);border-radius:8px;max-width:calc(100% - 2rem);padding:1.25rem} dialog::backdrop{background:#0009} dialog p{margin:.35rem 0 .8rem} dialog .lineup{margin-top:.8rem}
+  #save-dialog,#folders-dialog{width:640px;max-height:min(92vh,780px);scroll-padding-bottom:4.6rem}
+  #save-dialog fieldset{min-width:0;padding:0;margin:0;border:0}
+  .save-modes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.55rem;margin:.8rem 0 1rem}
+  .mode{display:grid;grid-template-columns:auto 1fr;align-content:start;align-items:center;column-gap:.55rem;border:1px solid var(--line);border-radius:7px;background:var(--panel);padding:.55rem .7rem;cursor:pointer}
+  .mode input,.options input{min-height:0;margin:0;accent-color:var(--accent)} .mode small{grid-column:2;margin-top:.25rem}
+  .mode:has(:checked){border-color:var(--accent);background:#292820}
+  .save-step{border-top:1px solid var(--line);padding:.65rem 0} .save-step label:not(.options label){font-size:.9rem} .step-number{color:var(--accent);font:.76rem var(--mono);margin-inline-end:.4rem}
+  .input-row{display:flex;gap:.4rem;margin-top:.35rem;flex-wrap:wrap} .input-row input{flex:1 1 14rem;min-width:0}
+  .options{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem .85rem;margin-top:.45rem} .options label{display:flex;gap:.4rem;align-items:center}
+  .save-step > input{display:block;width:100%;margin:.35rem 0 .15rem}
+  #custom-target:disabled .save-step{opacity:.5} #custom-target:disabled input,#custom-target:disabled label{cursor:default}
+  .save-preview{background:var(--panel);border-radius:7px;padding:.55rem .7rem;overflow-wrap:anywhere;font-size:.84rem}
+  .save-preview p{margin:0} .save-preview output{display:block;margin-top:.3rem}
+  #workspace-status.verified{color:var(--green)} #save-dialog .workspace-help{margin-top:.25rem} .workspace-help button{font-size:.78rem;min-height:27px}
+  #save-warning{font-size:.84rem} .dialog-actions{position:sticky;bottom:-1.25rem;display:flex;justify-content:flex-end;gap:.55rem;margin:.65rem -1.25rem -1.25rem;padding:.7rem 1.25rem;background:var(--base);border-top:1px solid var(--line)}
+  #folder-list{max-height:35vh;overflow:auto;list-style:none;padding:0;margin:.55rem 0}
+  #folder-list button{width:100%;text-align:left;border:0;border-radius:0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+  @media(prefers-reduced-motion:no-preference){
+    dialog[open]{animation:dialog-in .16s ease-out} .node{transition:color .15s} .mode{transition:border-color .14s,background-color .14s}
+    @keyframes dialog-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
+  }
   @media(max-width:550px){.file{grid-template-columns:1.4rem minmax(0,1fr)} .file>small{display:none} .round{padding-top:1rem} .heading button{font-size:.82rem} .timeline-tools{gap:.2rem} #tip-shortcut{display:none}}
 </style>
+<script src="/i18n.js" defer></script>
 <script src="/app.js" defer></script>
+<script src="/save-dialog.js" defer></script>
 </head>
 <body>
 <header class="appbar"><div class="wrap">
-  <h1>Pi 会话编辑器</h1>
-  <form id="open-form"><input id="location" aria-label="文件或目录路径" placeholder="粘贴 JSONL 文件或目录路径"><button>打开</button></form>
-  <button type="button" class="quiet" id="sessions">会话库</button><button type="button" class="quiet" id="desktop">桌面</button>
+  <h1 data-i18n="Pi 会话编辑器">Pi 会话编辑器</h1>
+  <form id="open-form"><input id="location" data-i18n-label="文件或目录路径" data-i18n-placeholder="粘贴 JSONL 文件或目录路径"><button data-i18n="打开">打开</button></form>
+  <button type="button" class="quiet" id="sessions" data-i18n="会话库">会话库</button><button type="button" class="quiet" id="desktop" data-i18n="桌面">桌面</button>
+  <select id="language" data-i18n-label="界面语言"><option value="zh" lang="zh-CN">中文</option><option value="en" lang="en">English</option></select>
 </div></header>
 <div id="notice" class="wrap error" role="alert"></div>
 <main>
@@ -64,29 +88,69 @@
   <section id="editor" hidden>
     <div class="mast"><div class="wrap" id="mast-inner">
       <div class="heading">
-        <button id="back" class="quiet" aria-label="返回文件列表">‹ 文件</button>
+        <button id="back" class="quiet" data-i18n-label="返回文件列表" data-i18n="‹ 文件">‹ 文件</button>
         <div class="file-caption"><h2 id="file-name" class="ellipsis"></h2></div>
-        <button id="split">拆分</button><button id="save" class="primary">保存到桌面</button>
+        <button id="split" data-i18n="拆分">拆分</button><button id="save" class="primary" data-i18n="另存为">另存为</button>
       </div>
       <div class="lineup timeline-tools">
-        <div class="lineup"><strong>会话时间轴</strong><small id="counts" aria-live="polite"></small></div>
-        <div class="lineup"><small id="tip-shortcut">悬停预览 · 点击跳转</small><button id="first">首轮</button><form id="jump-form" class="lineup"><input id="jump-round" type="number" min="1" placeholder="轮号" aria-label="跳转到轮号" required><button>跳转</button></form><button id="last">末轮</button></div>
+        <div class="lineup"><strong data-i18n="会话时间轴">会话时间轴</strong><small id="counts" aria-live="polite"></small></div>
+        <div class="lineup"><small id="tip-shortcut" data-i18n="悬停预览 · 点击跳转">悬停预览 · 点击跳转</small><button id="first" data-i18n="首轮">首轮</button><form id="jump-form" class="lineup"><input id="jump-round" type="number" min="1" data-i18n-placeholder="轮号" data-i18n-label="跳转到轮号" required><button data-i18n="跳转">跳转</button></form><button id="last" data-i18n="末轮">末轮</button></div>
       </div>
-      <div class="rail-scroll" id="rail-scroll"><nav class="rail" id="rail" aria-label="会话轮次"></nav></div>
+      <div class="rail-scroll" id="rail-scroll"><nav class="rail" id="rail" data-i18n-label="会话轮次"></nav></div>
       <div id="node-tip" class="tooltip" aria-hidden="true" hidden></div>
       <div id="editor-notice" class="error" role="alert"></div>
-      <div id="result" class="lineup" hidden><span id="result-path" role="status"></span><button id="copy-command" class="quiet">复制 Pi 打开命令</button><button id="dismiss-result" class="quiet" aria-label="关闭保存提示">×</button></div>
+      <div id="result" class="lineup" hidden><span id="result-path" role="status"></span><div class="lineup"><button id="open-copy" class="quiet" data-i18n="打开副本">打开副本</button><button id="copy-command" class="quiet" data-i18n="复制 Pi 打开命令">复制 Pi 打开命令</button><button id="dismiss-result" class="quiet" data-i18n-label="关闭保存提示">×</button></div></div>
     </div></div>
     <div id="round" class="wrap round"></div>
   </section>
 </main>
 <dialog id="split-dialog">
   <form id="split-form">
-    <h2>拆分轮次</h2><p class="dim">导出的新文件含当前编辑，原文件不变。</p>
-    <div class="lineup"><label>从第 <input type="number" id="from" required min="1"> 轮</label><label>到第 <input type="number" id="to" required min="1"> 轮</label></div>
+    <h2 data-i18n="拆分轮次">拆分轮次</h2><p class="dim" data-i18n="导出的新文件含当前编辑，原文件不变。">导出的新文件含当前编辑，原文件不变。</p>
+    <div class="lineup"><label><span data-i18n="起始轮">起始轮</span> <input type="number" id="from" required min="1"></label><label><span data-i18n="结束轮">结束轮</span> <input type="number" id="to" required min="1"></label></div>
     <p id="split-error" class="error" role="alert"></p>
-    <div class="lineup"><button type="button" id="cancel-split">取消</button><button class="primary" id="export-split">导出到桌面</button></div>
+    <div class="lineup"><button type="button" id="cancel-split" data-i18n="取消">取消</button><button class="primary" id="export-split" data-i18n="导出到桌面">导出到桌面</button></div>
   </form>
+</dialog>
+<dialog id="save-dialog" aria-labelledby="save-title">
+  <form id="save-form" novalidate>
+    <h2 id="save-title" data-i18n="另存为">另存为</h2>
+    <div class="save-modes" role="group" data-i18n-label="另存为">
+      <label class="mode"><input type="radio" name="save-mode" id="mode-quick" value="quick" checked autofocus><strong data-i18n="并列保存">并列保存</strong><small data-i18n="沿用原工作区，保存到原文件旁边。"></small></label>
+      <label class="mode"><input type="radio" name="save-mode" id="mode-custom" value="custom"><strong data-i18n="自定义另存为">自定义另存为</strong><small data-i18n="选定工作区后，再选择位置和文件名。"></small></label>
+    </div>
+    <fieldset id="custom-route" hidden disabled>
+      <div class="save-step">
+        <label for="workspace"><span class="step-number">01</span><strong data-i18n="工作区">工作区</strong></label>
+        <div class="input-row"><input id="workspace" data-i18n-placeholder="输入已有工作区的完整路径" autocomplete="off" spellcheck="false">
+          <button type="button" id="browse-workspace" data-i18n="选择目录">选择目录</button><button type="button" id="confirm-workspace" data-i18n="确认工作区">确认工作区</button></div>
+        <div class="lineup workspace-help"><small id="workspace-status" class="dim" role="status"></small><button type="button" class="quiet" id="original-workspace" data-i18n="使用原工作区">使用原工作区</button></div>
+      </div>
+      <fieldset id="custom-target" disabled>
+        <div class="save-step">
+          <div><span class="step-number">02</span><strong data-i18n="保存位置">保存位置</strong></div>
+          <div class="options"><label><input id="location-pi" type="radio" name="save-location" checked><span data-i18n="Pi 的默认会话目录">Pi 的默认会话目录</span></label>
+            <label><input id="location-folder" type="radio" name="save-location"><span data-i18n="自定义目录">自定义目录</span></label></div>
+          <div class="input-row" id="custom-folder-row" hidden><input id="save-folder" data-i18n-label="保存位置" data-i18n-placeholder="输入已有目录的完整路径" autocomplete="off" spellcheck="false"><button type="button" id="browse-target" data-i18n="选择目录">选择目录</button></div>
+        </div>
+        <div class="save-step">
+          <label for="save-name"><span class="step-number">03</span><strong data-i18n="文件名">文件名</strong></label>
+          <input id="save-name" autocomplete="off" spellcheck="false" maxlength="200" aria-describedby="name-help"><small id="name-help" data-i18n="文件名可带或不带 .jsonl。"></small>
+        </div>
+      </fieldset>
+    </fieldset>
+    <div class="save-preview" id="save-preview"><p class="dim" data-i18n="目标预览">目标预览</p><output class="mono" id="save-path"></output><small id="save-workspace"></small></div>
+    <p id="save-warning" class="warn" data-i18n="不在该工作区的 Pi 默认会话目录时，pi -r / pi -c 不会自动找到它；可用 pi --session 按路径打开。"></p>
+    <small class="dim" data-i18n="重名会自动编号，不覆盖原文件。"></small><p id="save-error" class="error" role="alert"></p>
+    <div class="dialog-actions"><button type="button" id="cancel-save" data-i18n="取消">取消</button><button class="primary" id="submit-save" data-i18n="保存副本">保存副本</button></div>
+  </form>
+</dialog>
+<dialog id="folders-dialog" aria-labelledby="folders-title">
+  <h2 id="folders-title"></h2>
+  <form id="folder-form" class="input-row"><input id="folder-path" data-i18n-label="文件或目录路径" autocomplete="off" spellcheck="false"><button data-i18n="进入目录">进入目录</button></form>
+  <p class="dim" id="folder-status" role="status"></p><p id="folder-error" class="error" role="alert"></p>
+  <ul id="folder-list"></ul>
+  <div class="dialog-actions"><button type="button" id="cancel-folder" data-i18n="取消">取消</button><button type="button" class="primary" id="pick-folder" data-i18n="选择此目录">选择此目录</button></div>
 </dialog>
 </body>
 </html>

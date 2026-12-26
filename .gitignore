@@ -2,3 +2,5 @@ backups/
 _test/
 __pycache__/
 *.pyc
+# Session files can contain private data; do not commit local exports.
+*.jsonl

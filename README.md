@@ -1,19 +1,34 @@
-# Pi 会话编辑器
+# Pi Session Editor / Pi 会话编辑器
 
-在本地浏览、编辑、拆分和合并 Pi 的 `.jsonl` 会话。双击 **`启动.bat`**，或运行 `python session_editor.py`。只用 Python 标准库，页面默认在 `http://127.0.0.1:8765/`。若已有旧版本窗口，请先退出旧的启动窗口再重开。
+A local browser-based editor for Pi’s JSONL sessions. Inspect the timeline, edit messages or individual JSON records, and save an independent copy without changing the original. The app does not call any model API.
 
-## 使用方法
+[简体中文](#简体中文)
 
-1. 从会话库或桌面选文件，也可以粘贴 `.jsonl` 的完整路径。
-2. 顶部时间轴从最早的轮次排到最新轮次，并始终保持可见。悬停看用户输入开头，点击切换轮次；长会话可横向滚动、输入轮号，或直接跳到首轮、末轮。时间轴上也可以用左右方向键移动。
-3. 当前轮次的用户输入、Agent 回复、思考、工具结果和系统提示可展开并修改；其他字段在「编辑 JSON」或「完整 JSON」里可编辑。灰色节点表示与源文件一致，绿色表示该轮已改动；切换轮次不会丢失编辑。
-4. 点击「保存到桌面」或按 `Ctrl+S`，创建 `原名 - 编辑.jsonl`。同名文件会自动编号，不覆盖原会话或已有副本。点击保存回执中的「复制 Pi 打开命令」，或手动运行 `pi --session "完整文件路径"`。
-5. 「拆分」按轮号选范围，包含该范围内的未保存编辑；「合并两个会话」在文件列表底部，按前段、后段选择。两者都导出到桌面。
+## Start
 
-## 研究时的注意事项
+Requires Python 3.11+ and a recent browser. No Python packages to install. Double-click `启动.bat` on Windows, or run:
 
-- 时间轴按文件记录顺序分轮，不代表所有记录都会进模型上下文。当前分支之外、被压缩或被 `context_edit` 覆盖的消息会标注。若会话在编辑期间被其他进程追加，先重新打开它再导出。
-- 修改带签名的思考字段后，模型服务可能不接受；编辑器不会处理签名。仅打开会话不会执行原工具调用，也不会自动请求模型。
-- 拆分是导出范围，不会自动补齐外部依赖。遇到引用范围之外的摘要、编辑等条目，请扩大范围。
+```sh
+python session_editor.py
+```
 
-回归测试：在项目目录运行 `python -m unittest -v`。
+The app opens at `http://127.0.0.1:8765/`. Select **English / 中文** in the top bar; switching languages keeps your edits.
+
+## Edit and save
+
+- Open a session from the library or paste its `.jsonl` path. Click any node on the timeline to jump to that turn. Green nodes mark edits.
+- **Save as** (`Ctrl+S` or `⌘S`) → **Save alongside source** keeps the original workspace and writes `<name>_edited.jsonl` next to the original.
+- **Custom save** asks you to confirm a workspace, then choose the default Pi session directory or another folder, and optionally set the filename. A blank name uses `_edited`; collisions are numbered rather than overwritten.
+- The selected **workspace** is Pi’s working directory, not the folder where the JSONL lives. Under the default Pi storage settings, use the workspace’s Pi session directory for `pi -r` / `pi -c` discovery. A copy elsewhere can still be opened with `pi --session "<path>"`.
+- Split and merge are also available and export to the desktop. Conversation files may contain private data; review them before sharing.
+
+Run the regression tests with `python -m unittest -v`.
+
+## 简体中文
+
+本地浏览和编辑 Pi 的 `.jsonl` 会话，可按轮跳转、修改消息或查看完整 JSON。不调用模型 API。Windows 双击 `启动.bat`，或运行 `python session_editor.py`；右上角可随时切换中英文，不会丢失编辑。
+
+- **另存为 → 并列保存**：保留原工作区，把 `原名_edited.jsonl` 写到原文件旁边。
+- **自定义另存为**：先确认工作区，再选择保存目录和文件名。默认保存到该工作区对应的 Pi 会话目录；也可以选其他目录。文件名留空用 `_edited`，重名自动编号，不覆盖原文件。
+- **工作区和文件位置独立**：工作区决定 Pi 从哪儿读取项目文件。按默认存储规则，只有放到对应工作区的 Pi 会话目录，才会被 `pi -r` / `pi -c` 自动发现；否则用 `pi --session "<文件路径>"` 打开。
+- 拆分和合并仍导出到桌面。分享会话前请先检查其中是否有私密信息。

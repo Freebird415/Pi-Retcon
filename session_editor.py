@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import secrets
 import threading
 import uuid
@@ -12,11 +13,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-ROOT = Path.home() / '.pi' / 'agent' / 'sessions'
+ROOT = Path(os.environ.get('PI_CODING_AGENT_DIR') or Path.home() / '.pi' / 'agent').expanduser().absolute() / 'sessions'
 APP = Path(__file__).resolve().parent
-ASSETS = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript')}
+ASSETS = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'),
+          '/i18n.js': ('i18n.js', 'text/javascript'), '/save-dialog.js': ('save-dialog.js', 'text/javascript')}
 REFS = {'compaction': 'firstKeptEntryId', 'context_edit': 'targetId',
         'label': 'targetId', 'branch_summary': 'fromId'}
+
+
+class EditorError(ValueError):
+    def __init__(self, zh, en):
+        super().__init__(zh)
+        self.en = en
 
 
 def desktop_dir():
@@ -34,7 +42,7 @@ def desktop_dir():
 def session_path(path):
     path = Path(path).expanduser()
     if path.suffix.lower() != '.jsonl':
-        raise ValueError('请选择 .jsonl 文件。')
+        raise EditorError('请选择 .jsonl 文件。', 'Select a .jsonl file.')
     return path.resolve(strict=True)
 
 
@@ -46,13 +54,13 @@ def load_source(path):
     def revision(stat):
         return f'{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}'
     if revision(before) != revision(after):
-        raise ValueError('会话文件已变化，请重新打开。')
+        raise EditorError('会话文件已变化，请重新打开。', 'This session changed on disk. Open it again.')
     return revision(after), lines
 
 
 def parse_line(line):
     def invalid_constant(value):
-        raise ValueError(f'非法 JSON 值：{value}')
+        raise ValueError(f'Invalid JSON value: {value}')
     return json.loads(line, parse_constant=invalid_constant)
 
 
@@ -60,70 +68,77 @@ def dump_entry(entry):
     return json.dumps(entry, ensure_ascii=True, allow_nan=False, separators=(',', ':'))
 
 
-def prepare_source(path, revision=None, changes=None):
+def rewrite_line(original, entry):
+    suffix = b'\r\n' if original.endswith(b'\r\n') else b'\n' if original.endswith(b'\n') else b''
+    bom = b'\xef\xbb\xbf' if original.startswith(b'\xef\xbb\xbf') else b''
+    return bom + dump_entry(entry).encode('ascii') + suffix
+
+
+def prepare_source(path, revision=None, changes=None, *, keep_workspace=False):
     current, lines = load_source(path)
     if revision is not None and revision != current:
-        raise ValueError('原会话文件已变化，请重新打开后再导出。')
+        raise EditorError('原会话文件已变化，请重新打开后再导出。', 'The source session changed on disk. Open it again before exporting.')
     if changes is None:
         changes = {}
     if not isinstance(changes, dict):
-        raise ValueError('无效的编辑数据。')
+        raise EditorError('无效的编辑数据。', 'Invalid edit data.')
     slots = [i for i, line in enumerate(lines) if line.strip()]
     drafts = [lines[i].decode('utf-8-sig') for i in slots]
     for key, raw in changes.items():
-        if not key.isascii() or not key.isdecimal() or int(key) >= len(drafts) or not isinstance(raw, str):
-            raise ValueError('无效的编辑条目。')
+        if not re.fullmatch(r'0|[1-9][0-9]*', key) or int(key) >= len(drafts) or not isinstance(raw, str):
+            raise EditorError('无效的编辑条目。', 'Invalid edit entry.')
         drafts[int(key)] = raw
     entries = []
     for i, raw in enumerate(drafts):
         try:
             entry = parse_line(raw)
         except ValueError as exc:
-            raise ValueError(f'条目 #{i} 的 JSON 无效：{exc}') from exc
+            raise EditorError(f'条目 #{i} 的 JSON 无效：{exc}', f'Invalid JSON in entry #{i}: {exc}') from exc
         if not isinstance(entry, dict) or not isinstance(entry.get('type'), str):
-            raise ValueError(f'条目 #{i} 必须是包含 type 的 JSON 对象。')
+            raise EditorError(f'条目 #{i} 必须是包含 type 的 JSON 对象。', f'Entry #{i} must be a JSON object with a type.')
         entries.append(entry)
     validate_tree(entries)
+    if keep_workspace and '0' in changes:
+        src = parse_line(lines[slots[0]].decode('utf-8-sig'))
+        entries[0].pop('cwd', None)
+        if isinstance(src, dict) and 'cwd' in src:
+            entries[0]['cwd'] = src['cwd']
     for key in changes:
         i = int(key)
         slot = slots[i]
         old = lines[slot]
         if drafts[i] == old.decode('utf-8-sig').rstrip('\r\n'):
             continue
-        suffix = b'\r\n' if old.endswith(b'\r\n') else b'\n' if old.endswith(b'\n') else b''
-        bom = b'\xef\xbb\xbf' if old.startswith(b'\xef\xbb\xbf') else b''
-        lines[slot] = bom + dump_entry(entries[i]).encode('ascii') + suffix
+        lines[slot] = rewrite_line(old, entries[i])
     return entries, lines, slots
 
 
 def validate_tree(entries):
     if not entries or entries[0]['type'] != 'session':
-        raise ValueError('条目 #0 必须是 session 会话头。')
+        raise EditorError('条目 #0 必须是 session 会话头。', 'Entry #0 must be a session header.')
     version = entries[0].get('version', 1)
     if type(version) is not int or version < 1:
-        raise ValueError('会话版本必须是正整数。')
+        raise EditorError('会话版本必须是正整数。', 'The session version must be a positive integer.')
     seen = set()
     for i, entry in enumerate(entries[1:], 1):
         if entry['type'] == 'session':
-            raise ValueError(f'条目 #{i} 不能是第二个会话头。')
+            raise EditorError(f'条目 #{i} 不能是第二个会话头。', f'Entry #{i} cannot be a second session header.')
         if version < 2:
             continue
         key, parent = entry.get('id'), entry.get('parentId')
         if not isinstance(key, str) or not key or key in seen:
-            raise ValueError(f'条目 #{i} 的 id 缺失或重复。')
+            raise EditorError(f'条目 #{i} 的 id 缺失或重复。', f'Entry #{i} has a missing or duplicate ID.')
         if 'parentId' not in entry or (parent is not None and (not isinstance(parent, str) or parent not in seen)):
-            raise ValueError(f'条目 #{i} 的 parentId 必须指向前面的条目，或为 null。')
+            raise EditorError(f'条目 #{i} 的 parentId 必须指向前面的条目，或为 null。', f'Entry #{i}: parentId must refer to an earlier entry, or be null.')
         seen.add(key)
     return version
 
 
-def export_copy(source, suffix, lines):
-    folder = desktop_dir()
-    stem = Path(source).stem[:150]
+def export_copy(folder, stem, lines):
     n = 1
     while True:
         serial = f' ({n})' if n > 1 else ''
-        out = folder / f'{stem}{suffix}{serial}.jsonl'
+        out = folder / f'{stem}{serial}.jsonl'
         try:
             f = out.open('xb')
         except FileExistsError:
@@ -138,11 +153,68 @@ def export_copy(source, suffix, lines):
         return {'path': str(out)}
 
 
-def save_file(path, revision, changes):
+def existing_folder(value):
+    path = Path(value).expanduser() if isinstance(value, str) and value else None
+    if path is None or not path.is_absolute() or not path.is_dir():
+        raise EditorError('请选择一个已存在的绝对目录。', 'Choose an existing folder using its full path.')
+    return Path(os.path.abspath(path))
+
+
+def workspace_bucket(workspace):
+    value = str(workspace)
+    safe = re.sub(r'[/\\:]', '-', value[1:] if value.startswith(('/', '\\')) else value)
+    return ROOT / f'--{safe}--'
+
+
+def default_stem(path, suffix='_edited'):
+    return Path(path).stem.encode('utf-8')[:170].decode('utf-8', 'ignore') + suffix
+
+
+def validated_stem(value, fallback):
+    if not isinstance(value, str):
+        raise EditorError('文件名无效。', 'Invalid filename.')
+    name = value.strip()
+    if not name:
+        return fallback
+    if name.lower().endswith('.jsonl'):
+        name = name[:-6]
+    reserved = re.fullmatch(r'CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9¹²³]', name.split('.', 1)[0].rstrip(), re.I)
+    if not name or name.endswith(('.', ' ')) or reserved or len(name.encode('utf-8')) > 200 or re.search(r'[<>:"/\\|?*\x00-\x1f]', name):
+        raise EditorError('请输入有效文件名，不要包含路径或保留字符。', 'Enter a valid filename without a path or reserved characters.')
+    return name
+
+
+def in_workspace_bucket(folder, workspace):
+    return isinstance(workspace, str) and Path(workspace).is_absolute() and folder.resolve() == workspace_bucket(workspace).resolve()
+
+
+def save_file(path, revision, changes, options):
     if not isinstance(revision, str):
-        raise ValueError('请重新打开会话。')
-    _, lines, _ = prepare_source(path, revision, changes)
-    return export_copy(path, ' - 编辑', lines)
+        raise EditorError('请重新打开会话。', 'Open the session again before saving.')
+    if not isinstance(options, dict) or options.get('mode') not in ('quick', 'custom'):
+        raise EditorError('请选择另存方式。', 'Choose a Save As option.')
+    quick = options['mode'] == 'quick'
+    source = session_path(path)
+    entries, lines, slots = prepare_source(source, revision, changes, keep_workspace=quick)
+    header = entries[0]
+    stem = default_stem(source)
+    if quick:
+        folder = source.parent
+    else:
+        workspace = existing_folder(options.get('workspace'))
+        stem = validated_stem(options.get('name', ''), stem)
+        location = options.get('location')
+        if location == 'pi':
+            folder = workspace_bucket(workspace)
+            folder.mkdir(parents=True, exist_ok=True)
+        elif location == 'folder':
+            folder = existing_folder(options.get('folder'))
+        else:
+            raise EditorError('请选择保存位置。', 'Choose where to save the file.')
+        header['cwd'] = str(workspace)
+    header['id'] = str(uuid.uuid4())
+    lines[slots[0]] = rewrite_line(lines[slots[0]], header)
+    return {**export_copy(folder, stem, lines), 'in_pi_directory': in_workspace_bucket(folder, header.get('cwd'))}
 
 
 def encode_entry(entry):
@@ -152,9 +224,9 @@ def encode_entry(entry):
 def split_file(path, revision, changes, start, end):
     entries, lines, slots = prepare_source(path, revision, changes)
     if validate_tree(entries) < 2:
-        raise ValueError('请先用 Pi 将旧版本会话迁移到当前格式。')
+        raise EditorError('请先用 Pi 将旧版本会话迁移到当前格式。', 'Open the legacy session in Pi to upgrade its format first.')
     if not 1 <= start <= end < len(entries):
-        raise ValueError('请选择有效的轮次范围。')
+        raise EditorError('请选择有效的轮次范围。', 'Choose a valid range of turns.')
     header = {**entries[0], 'id': str(uuid.uuid4()), 'timestamp': datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')}
     header.pop('parentSession', None)
     picks = entries[start:end + 1]
@@ -163,19 +235,19 @@ def split_file(path, revision, changes, start, end):
     for i, entry in enumerate(picks, start):
         ref = REFS.get(entry['type'])
         if ref and entry.get(ref) not in (None, 'root') and entry[ref] not in ids:
-            raise ValueError(f'条目 #{i} 引用了范围之外的记录。请扩大拆分范围。')
+            raise EditorError(f'条目 #{i} 引用了范围之外的记录。请扩大拆分范围。', f'Entry #{i} refers to a record outside the selection. Select a wider range.')
         line = encode_entry({**entry, 'parentId': None}) if entry['parentId'] not in ids else lines[slots[i]]
         output.append(line)
-    return export_copy(path, ' - 拆分', output)
+    return export_copy(desktop_dir(), default_stem(path, '_split'), output)
 
 
 def merge_files(path_a, path_b):
     a, lines, _ = prepare_source(path_a)
     b, _, _ = prepare_source(path_b)
     if validate_tree(a) < 2 or validate_tree(b) != validate_tree(a):
-        raise ValueError('合并要求两个文件使用相同的当前会话格式。')
+        raise EditorError('合并要求两个文件使用相同的当前会话格式。', 'Both files must use the same current session format.')
     if not b[1:]:
-        raise ValueError('第二个会话没有可合并的条目。')
+        raise EditorError('第二个会话没有可合并的条目。', 'The second session has no entries to merge.')
     used = {e['id'] for e in a[1:]}
     mapping = {}
     leaf = a[-1]['id'] if len(a) > 1 else None
@@ -192,10 +264,10 @@ def merge_files(path_a, path_b):
         ref = REFS.get(entry['type'])
         if ref and entry.get(ref) not in (None, 'root'):
             if entry[ref] not in mapping:
-                raise ValueError(f'第二个会话的条目 #{i} 引用了不存在的记录。')
+                raise EditorError(f'第二个会话的条目 #{i} 引用了不存在的记录。', f'Entry #{i} in the second session refers to a missing record.')
             merged[ref] = mapping[entry[ref]]
         lines.append(encode_entry(merged))
-    return export_copy(path_a, ' - 合并', lines)
+    return export_copy(desktop_dir(), default_stem(path_a, '_merged'), lines)
 
 
 def preview_of(path):
@@ -234,12 +306,16 @@ class Handler(BaseHTTPRequestHandler):
     def respond(self, obj, status=200):
         self.send_body(json.dumps(obj, ensure_ascii=True).encode('ascii'), 'application/json', status)
 
+    def error(self, exc, status=400):
+        english = self.headers.get('Accept-Language', '').lower().startswith('en')
+        return self.respond({'error': exc.en if english and isinstance(exc, EditorError) else str(exc)}, status)
+
     def local_request(self):
         port = self.server.server_port
         hosts = {f'127.0.0.1:{port}', f'localhost:{port}'}
         host, origin = self.headers.get('Host'), self.headers.get('Origin')
         if host not in hosts or origin not in (None, f'http://{host}'):
-            self.respond({'error': '仅允许本地编辑器访问。'}, 403)
+            self.error(EditorError('仅允许本地编辑器访问。', 'Only the local editor may access this server.'), 403)
             return False
         return True
 
@@ -257,7 +333,8 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == '/api/list':
                 folder = desktop_dir() if 'desktop' in q else Path(q.get('dir', [ROOT])[0]).expanduser().resolve()
                 dirs, files = [], []
-                for item in folder.iterdir():
+                items = () if not q and not folder.exists() else folder.iterdir()
+                for item in items:
                     if item.is_dir():
                         dirs.append({'name': item.name, 'path': str(item)})
                     elif item.suffix.lower() == '.jsonl' and item.is_file():
@@ -266,36 +343,52 @@ class Handler(BaseHTTPRequestHandler):
                 dirs.sort(key=lambda item: item['name'].casefold())
                 files.sort(key=lambda item: -item['mtime'])
                 return self.respond({'dir': str(folder), 'parent': str(folder.parent) if folder.parent != folder else None, 'dirs': dirs, 'files': files})
+            if url.path == '/api/folders':
+                folder = existing_folder(q.get('path', [str(Path.home())])[0])
+                result = {'path': str(folder), 'default_dir': str(workspace_bucket(folder))}
+                if 'browse' in q:
+                    children = sorted((item for item in folder.iterdir() if item.is_dir()), key=lambda item: item.name.casefold())
+                    result['parent'] = str(folder.parent) if folder != folder.parent else None
+                    result['dirs'] = [{'name': item.name, 'path': str(item)} for item in children]
+                return self.respond(result)
             if url.path == '/api/file':
                 path = session_path(q.get('path', [''])[0])
-                revision, lines = load_source(path)
-                return self.respond({'path': str(path), 'revision': revision, 'lines': [line.decode('utf-8-sig').rstrip('\r\n') for line in lines if line.strip()]})
-            return self.respond({'error': '找不到这个页面。'}, 404)
+                revision, raw = load_source(path)
+                lines = [line.decode('utf-8-sig').rstrip('\r\n') for line in raw if line.strip()]
+                try:
+                    header = json.loads(lines[0]) if lines else None
+                except ValueError:
+                    header = None
+                cwd = header.get('cwd') if isinstance(header, dict) else None
+                return self.respond({'path': str(path), 'folder': str(path.parent), 'revision': revision,
+                                     'lines': lines, 'suggested_name': default_stem(path),
+                                     'in_pi_directory': in_workspace_bucket(path.parent, cwd)})
+            return self.error(EditorError('找不到这个页面。', 'Page not found.'), 404)
         except (OSError, ValueError) as exc:
-            return self.respond({'error': str(exc)}, 400)
+            return self.error(exc)
 
     def do_POST(self):
         if not self.local_request():
             return
         if self.headers.get_content_type() != 'application/json':
-            return self.respond({'error': '请求必须是 JSON。'}, 415)
+            return self.error(EditorError('请求必须是 JSON。', 'The request must use JSON.'), 415)
         try:
             size = int(self.headers.get('Content-Length', 0))
             if not 0 < size <= 64 * 1024 * 1024:
-                return self.respond({'error': '请求为空，或编辑内容超过 64 MB。'}, 413)
+                return self.error(EditorError('请求为空，或编辑内容超过 64 MB。', 'The request is empty or exceeds 64 MB.'), 413)
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
-                raise ValueError('请求必须是 JSON 对象。')
+                raise EditorError('请求必须是 JSON 对象。', 'The request must be a JSON object.')
             path = urlparse(self.path).path
             if path == '/api/save':
-                return self.respond(save_file(data['path'], data['revision'], data['changes']))
+                return self.respond(save_file(data['path'], data['revision'], data['changes'], data.get('options')))
             if path == '/api/split':
                 return self.respond(split_file(data['path'], data['revision'], data['changes'], int(data['from']), int(data['to'])))
             if path == '/api/merge':
                 return self.respond(merge_files(data['a'], data['b']))
-            return self.respond({'error': '找不到这个操作。'}, 404)
+            return self.error(EditorError('找不到这个操作。', 'Action not found.'), 404)
         except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
-            return self.respond({'error': str(exc)}, 400)
+            return self.error(exc)
 
 
 def main():
