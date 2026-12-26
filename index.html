@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pi 会话编辑器</title>
+<style>
+  :root{color-scheme:dark;--base:#17191c;--panel:#202328;--ink:#f0eee8;--dim:#adb3bc;--line:#3b414b;--grey:#a1a8b2;--accent:#ecd9aa;--green:#95d9a8;--warn:#f0bc82;--mono:Consolas,"Microsoft YaHei UI",monospace;font:15px/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif}
+  *{box-sizing:border-box} [hidden]{display:none!important}
+  body{margin:0;background:var(--base);color:var(--ink)}
+  button,input,select,textarea{font:inherit;color:inherit}
+  button,input,select{border:1px solid var(--line);border-radius:6px;background:var(--panel);padding:.4rem .68rem;min-height:35px}
+  button,summary{cursor:pointer} button:hover:not(:disabled){border-color:var(--accent)} button:disabled{opacity:.5;cursor:default}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+  button.primary{color:#272217;background:var(--accent);border-color:var(--accent);font-weight:650}
+  button.quiet{background:transparent} input[type=number]{width:5rem} input[type=search]{min-width:0}
+  h1,h2,h3,p{margin:0} h1{font-size:1.15rem;white-space:nowrap} h2{font-size:1.3rem} h3{font-size:.96rem}
+  small,.dim{color:var(--dim)} .mono{font-family:var(--mono)} .error,.warn{color:var(--warn)}
+  .wrap{width:min(1120px,100%);padding-inline:clamp(.75rem,3vw,1.5rem);margin-inline:auto}
+  .appbar{border-bottom:1px solid var(--line)} .appbar .wrap,.lineup{display:flex;gap:.65rem;align-items:center;flex-wrap:wrap} .appbar .wrap{padding-block:.8rem}
+  #open-form{display:flex;flex:1 1 300px;gap:.5rem} #location{min-width:0;flex:1;width:100%}
+  #notice,#editor-notice{overflow-wrap:anywhere} #notice:not(:empty),#editor-notice:not(:empty){padding-block:.45rem}
+  #library{padding-block:1.6rem 3rem} .library-tools{margin:.75rem 0} .files{list-style:none;padding:0;margin:.85rem 0}
+  .files li{border-top:1px solid var(--line)} .file{display:grid;grid-template-columns:2rem minmax(0,1fr) auto;align-items:center;gap:.75rem;text-align:left;width:100%;border:0;border-radius:0;background:transparent;padding:.8rem .35rem}
+  .file:hover{background:var(--panel)} .file:focus-visible{outline-offset:-2px} .file small,.file strong,.ellipsis{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis} .file small{font-size:.75rem}
+  .file-code{font:11px var(--mono);color:var(--dim);text-align:center} .split{margin-top:.6rem} #merge-form select{max-width:100%}
+  .mast{position:sticky;top:0;z-index:4;background:var(--base);border-bottom:1px solid var(--line);box-shadow:0 6px 12px #0002}
+  .mast .wrap{position:relative;padding-top:.7rem} .heading{display:flex;align-items:center;gap:.5rem;justify-content:space-between;flex-wrap:wrap}
+  .file-caption{flex:1;min-width:8rem} .file-caption h2{font-size:1rem}
+  .timeline-tools{justify-content:space-between;margin-top:.5rem;font-size:.8rem} .timeline-tools .lineup{gap:.3rem} .timeline-tools button,.timeline-tools input{padding:.2rem .55rem;min-height:30px} #jump-round{width:4.2rem}
+  .rail-scroll{overflow-x:auto;overflow-y:hidden;scrollbar-color:#565f69 var(--base);scrollbar-width:thin}
+  .rail{position:relative;display:flex;width:max-content;min-width:100%;height:78px;padding-inline:8px;align-items:stretch}
+  .rail::before{content:'';position:absolute;left:0;right:0;top:38px;height:2px;background:#626b76}
+  .node{position:relative;flex:0 0 var(--span,68px);min-width:0;border:0;background:transparent;padding:0;color:var(--grey);border-radius:0}
+  .node::before{content:'';position:absolute;top:34px;left:calc(50% - 5px);height:10px;width:10px;background:currentColor;border:2px solid var(--base);border-radius:50%;z-index:1}
+  .node::after{content:'';position:absolute;top:30px;left:50%;height:8px;width:1px;background:currentColor}
+  .node:nth-child(even)::after{top:40px} .node-label{position:absolute;left:50%;top:6px;transform:translateX(-50%);white-space:nowrap;font:12px/22px var(--mono);padding:0 5px;border-radius:4px}
+  .node:nth-child(even) .node-label{top:49px} .node:hover .node-label,.node:focus-visible .node-label{background:var(--line)}
+  .node[aria-current=true] .node-label{outline:1px solid var(--accent);color:var(--ink)} .node.changed{color:var(--green)} .node.changed .node-label{color:var(--green)}
+  .node.changed::before{height:12px;width:12px;left:calc(50% - 6px);top:33px}
+  .tooltip{position:absolute;top:100%;z-index:5;max-width:min(280px,85vw);padding:.5rem .75rem;border:1px solid var(--line);border-radius:6px;background:var(--panel);pointer-events:none;font-size:.84rem;overflow-wrap:anywhere;transform:translateX(-50%);box-shadow:0 4px 16px #0005}
+  #result{justify-content:space-between;font-size:.83rem;color:var(--green);padding:.25rem 0 .5rem;overflow-wrap:anywhere}
+  .round{padding-block:1.35rem 3rem} .round-head{justify-content:space-between;margin-bottom:1rem} .round-head p{font-size:.82rem}
+  .record{border:1px solid var(--line);border-radius:7px;background:var(--panel);margin-bottom:.65rem;min-width:0}
+  .record-head{padding:.5rem .8rem;justify-content:space-between} .record-head .lineup{gap:.45rem;max-width:100%} .record-head button{font-size:.74rem;min-height:27px;padding:.1rem .5rem}
+  .record-head small{overflow-wrap:anywhere} .record.changed{border-left:2px solid var(--green)} .record-badge{color:var(--green)}
+  .part{border-top:1px solid var(--line);overflow-wrap:anywhere} .part summary{color:var(--dim);padding:.55rem .8rem} .part summary b{color:var(--ink)} .part summary small{margin-inline-start:.4rem}
+  .part-body{padding:0 .8rem .7rem} textarea{display:block;background:#16181b;width:100%;border:1px solid var(--line);border-radius:5px;resize:vertical;min-height:3.5rem;max-height:70vh;padding:.55rem .7rem;line-height:1.55;overflow-wrap:anywhere}
+  textarea.raw{font:13px/1.55 var(--mono)} .raw-foot{justify-content:space-between;margin-top:.45rem}
+  dialog{color:var(--ink);background:var(--base);border:1px solid var(--line);border-radius:8px;max-width:calc(100% - 2rem);padding:1.25rem} dialog::backdrop{background:#0009} dialog p{margin:.35rem 0 .8rem} dialog .lineup{margin-top:.8rem}
+  @media(max-width:550px){.file{grid-template-columns:1.4rem minmax(0,1fr)} .file>small{display:none} .round{padding-top:1rem} .heading button{font-size:.82rem} .timeline-tools{gap:.2rem} #tip-shortcut{display:none}}
+</style>
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="appbar"><div class="wrap">
+  <h1>Pi 会话编辑器</h1>
+  <form id="open-form"><input id="location" aria-label="文件或目录路径" placeholder="粘贴 JSONL 文件或目录路径"><button>打开</button></form>
+  <button type="button" class="quiet" id="sessions">会话库</button><button type="button" class="quiet" id="desktop">桌面</button>
+</div></header>
+<div id="notice" class="wrap error" role="alert"></div>
+<main>
+  <section id="library" class="wrap" hidden></section>
+  <section id="editor" hidden>
+    <div class="mast"><div class="wrap" id="mast-inner">
+      <div class="heading">
+        <button id="back" class="quiet" aria-label="返回文件列表">‹ 文件</button>
+        <div class="file-caption"><h2 id="file-name" class="ellipsis"></h2></div>
+        <button id="split">拆分</button><button id="save" class="primary">保存到桌面</button>
+      </div>
+      <div class="lineup timeline-tools">
+        <div class="lineup"><strong>会话时间轴</strong><small id="counts" aria-live="polite"></small></div>
+        <div class="lineup"><small id="tip-shortcut">悬停预览 · 点击跳转</small><button id="first">首轮</button><form id="jump-form" class="lineup"><input id="jump-round" type="number" min="1" placeholder="轮号" aria-label="跳转到轮号" required><button>跳转</button></form><button id="last">末轮</button></div>
+      </div>
+      <div class="rail-scroll" id="rail-scroll"><nav class="rail" id="rail" aria-label="会话轮次"></nav></div>
+      <div id="node-tip" class="tooltip" aria-hidden="true" hidden></div>
+      <div id="editor-notice" class="error" role="alert"></div>
+      <div id="result" class="lineup" hidden><span id="result-path" role="status"></span><button id="copy-command" class="quiet">复制 Pi 打开命令</button><button id="dismiss-result" class="quiet" aria-label="关闭保存提示">×</button></div>
+    </div></div>
+    <div id="round" class="wrap round"></div>
+  </section>
+</main>
+<dialog id="split-dialog">
+  <form id="split-form">
+    <h2>拆分轮次</h2><p class="dim">导出的新文件含当前编辑，原文件不变。</p>
+    <div class="lineup"><label>从第 <input type="number" id="from" required min="1"> 轮</label><label>到第 <input type="number" id="to" required min="1"> 轮</label></div>
+    <p id="split-error" class="error" role="alert"></p>
+    <div class="lineup"><button type="button" id="cancel-split">取消</button><button class="primary" id="export-split">导出到桌面</button></div>
+  </form>
+</dialog>
+</body>
+</html>

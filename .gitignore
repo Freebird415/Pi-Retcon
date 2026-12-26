@@ -1,0 +1,4 @@
+backups/
+_test/
+__pycache__/
+*.pyc
