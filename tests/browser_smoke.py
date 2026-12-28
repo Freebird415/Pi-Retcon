@@ -235,7 +235,7 @@ def exercise(page, url, path, rows, screenshots):
     expect(record('switch')).to_have_class(re.compile(r'\bremoved\b'))
     expect(record('switch').get_by_role('button', name='Delete record')).to_have_count(0)
     expect(record('switch').get_by_role('button', name='Cancel deletion')).to_have_count(1)
-    expect(page.locator(f'#outline .outline-row.removed [data-jump-row="{rows["switch"]}"]')).to_have_count(1)
+    expect(page.locator(f'#outline .outline-row.removed [data-jump-row="{rows["switch"]}"]').first).to_be_visible()
     # The branch rail marks the turn as changed.
     expect(page.locator('.rail .node[aria-current=true]')).to_have_class(re.compile(r'\bchanged\b'))
     page.locator('#undo-removal').click()
@@ -406,6 +406,19 @@ def edge_cases(browser, url, folder):
     page.locator('#delete-current-turn').click()
     expect(page.locator('#delete-count')).to_contain_text('3')
     page.locator('#cancel-delete').click()
+    check_errors(page, errors)
+
+    # Deleting a whole turn strikes every outline row, including part rows.
+    page, errors = fresh(mixed_file)
+    page.locator('#delete-current-turn').click()
+    page.get_by_role('button', name='Delete in draft').click()
+    expect(page.locator('#outline .outline-row.removed')).to_have_count(4)
+    expect(page.locator('#outline .outline-row.part-node.removed')).to_have_count(2)
+    decorations = page.locator('#outline .outline-row.removed > button').evaluate_all(
+        'els => els.map(el => getComputedStyle(el).textDecorationLine)')
+    assert all('line-through' in value for value in decorations), decorations
+    page.locator('#undo-removal').click()
+    expect(page.locator('#outline .outline-row.removed')).to_have_count(0)
     check_errors(page, errors)
 
     # Deleting a user message keeps its turn on the rail, dimmed green and struck through.

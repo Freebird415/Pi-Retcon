@@ -347,7 +347,7 @@ function renderOutline() {
     const rowState = `${state.edits.has(i) ? ' changed' : ''}${isRemoved(i) ? ' removed' : ''}`;
     keys.push(`${i}:${depth}:${parts.map(part => part.id).join(',')}`);
     html.push(`<div class="outline-row${rowState}" style="--indent:${indent}px">${toggle}<button data-jump-row="${i}" data-jump-part="${one?.id ?? ''}" ${state.cursor === i ? 'aria-current="true"' : ''}><small class="mono">#${i}</small> ${esc(label)}${onPath.has(i) ? '' : ' ↳'}</button></div>`);
-    if (!one) for (const part of parts) html.push(`<div class="outline-row part-node${partChanged(i, part) ? ' changed' : ''}" style="--indent:${indent + 10}px"><button data-jump-row="${i}" data-jump-part="${part.id}">${esc(part.label)}</button></div>`);
+    if (!one) for (const part of parts) html.push(`<div class="outline-row part-node${partChanged(i, part) ? ' changed' : ''}${isRemoved(i) ? ' removed' : ''}" style="--indent:${indent + 10}px"><button data-jump-row="${i}" data-jump-part="${part.id}">${esc(part.label)}</button></div>`);
     if (!collapsed || rest.length < 2) for (let n = rest.length - 1; n >= 0; n--) stack.push([rest[n], depth + Number(rest.length > 1)]);
   }
   const markup = html.join('') || `<p class="outline-empty">${t('筛选后没有可见内容。')}</p>`;
