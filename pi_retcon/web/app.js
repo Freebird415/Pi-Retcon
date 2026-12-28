@@ -2,24 +2,19 @@
 
 const $ = id => document.getElementById(id);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const trim = (text, limit = 28) => {
-  const clean = text.slice(0, limit * 8).replace(/\s+/g, ' ').trim();
-  const chars = [...clean];
+function trim(text, limit = 28) {
+  const chars = [...String(text ?? '').slice(0, limit * 8).replace(/\s+/g, ' ').trim()];
   return chars.slice(0, limit).join('') + (chars.length > limit ? '…' : '');
-};
-let libraryQuery = '';
-let libraryData = null;
-let navigation = 0;
-let state = null;
-let lastExport = '';
+}
+let libraryQuery = '', libraryData = null, navigation = 0, state = null, lastExport = '';
 
-async function api(path, data) {
+async function api(path, data, signal) {
   const headers = {'Accept-Language': language};
-  const response = await fetch(path, data === undefined ? {headers} : {
-    method: 'POST', headers: {...headers, 'Content-Type':'application/json'}, body: JSON.stringify(data),
+  const response = await fetch(path, data === undefined ? {headers, signal} : {
+    method: 'POST', headers: {...headers, 'Content-Type':'application/json'}, body: JSON.stringify(data), signal,
   });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error || response.statusText);
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result) throw new Error(result?.error || t('本地服务返回异常（HTTP {status}）。', {status:response.status}));
   return result;
 }
 
@@ -28,16 +23,26 @@ function notice(text = '') {
   $('editor-notice').textContent = $('editor').hidden ? '' : text;
 }
 function show(view) { $('library').hidden = view !== 'library'; $('editor').hidden = view !== 'editor'; }
-function hasUnsaved() { return state && state.unsaved.size > 0; }
+function hasUnsaved() {
+  if (!state) return false;
+  const {edits,removed,saved} = state;
+  return edits.size !== saved.edits.size || removed.size !== saved.removed.size ||
+    [...edits].some(([i, raw]) => saved.edits.get(i) !== raw) || [...removed].some(i => !saved.removed.has(i));
+}
 function canLeave() { return !hasUnsaved() || confirm(t('还有修改未另存。确定离开这个会话？')); }
+function draftGuardToken() {
+  if (!state) return '';
+  return JSON.stringify([...state.edits].sort((a,b) => a[0]-b[0])) + '|' + JSON.stringify([...state.removed].sort((a,b)=>a-b));
+}
+function discardChecks(session) { clearTimeout(session?.timer); if (session?.checking) session.controller?.abort(); }
 
 window.addEventListener('beforeunload', event => {
   if (hasUnsaved()) { event.preventDefault(); event.returnValue = ''; }
 });
 window.addEventListener('keydown', event => {
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && !$('editor').hidden && !$('split-dialog').open) {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && !$('editor').hidden) {
     event.preventDefault();
-    if (!$('save-dialog').open && !$('folders-dialog').open) openSaveDialog();
+    if (!document.querySelector('dialog[open]')) openSaveDialog();
   }
 });
 
@@ -47,11 +52,14 @@ function sizeText(bytes) {
 
 async function browse(query = '', prompt = true) {
   if (prompt && !canLeave()) return;
+  const guard = prompt ? draftGuardToken() : '';
   const request = ++navigation;
   notice();
   try {
     const data = await api(`/api/list${query}`);
     if (request !== navigation) return;
+    if (prompt && guard !== draftGuardToken() && !canLeave()) return;
+    discardChecks(state);
     state = null;
     libraryQuery = query;
     show('library');
@@ -100,313 +108,369 @@ function renderLibrary(data, preserve = false) {
   }
 }
 
+const losslessInts = typeof JSON.rawJSON === 'function' && JSON.parse('0', (_key, _value, context) => context?.source) === '0';
 function parse(raw) {
   try {
-    const entry = JSON.parse(raw);
-    return entry && typeof entry === 'object' && !Array.isArray(entry) && typeof entry.type === 'string' ? entry : null;
+    // Avoid rounding untouched large integers (for instance tool arguments)
+    // when a neighboring text field is changed and the record is serialized.
+    const entry = JSON.parse(raw, (_key, value, context) => {
+      if (typeof value !== 'number') return value;
+      if (!Number.isFinite(value)) throw new RangeError('Number out of range');
+      return losslessInts && Number.isInteger(value) && !Number.isSafeInteger(value) ? JSON.rawJSON(context.source) : value;
+    });
+    return entry && typeof entry === 'object' && !Array.isArray(entry) && typeof entry.type === 'string' && entry.type ? entry : null;
   } catch { return null; }
 }
 
-function isUser(entry) { return entry?.type === 'message' && entry.message?.role === 'user'; }
+function unsafeNumbers(entry) {
+  if (losslessInts) return false;
+  const values = [entry];
+  while (values.length) {
+    const value = values.pop();
+    if (typeof value === 'number' && (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)))) return true;
+    if (value && typeof value === 'object') for (const child of Object.values(value)) values.push(child);
+  }
+  return false;
+}
+
 function userPreview(entry) {
   const content = entry?.message?.content;
-  const text = typeof content === 'string' ? content : Array.isArray(content) ? content.filter(b => b?.type === 'text').map(b => b.text).join(' ') : '';
+  const text = typeof content === 'string' ? content : Array.isArray(content) ? content.filter(b => b?.type === 'text' && typeof b.text === 'string').map(b => b.text).join(' ') : '';
   return trim(text) || t('（没有文字输入）');
 }
 
-function groupEntries(entries, lines) {
-  const rounds = [];
-  const owners = [];
-  const weights = [];
-  let round = {first:0, end:-1, weight:0, number:0, changed:0};
-  rounds.push(round);
-  entries.forEach((entry, i) => {
-    if (isUser(entry)) {
-      round = {first:i, end:i, weight:0, number:rounds.length, changed:0};
-      rounds.push(round);
-    }
-    owners[i] = round.number;
-    round.end = i;
-    weights[i] = entry ? JSON.stringify(entry).length : lines[i].length;
-    round.weight += weights[i];
-  });
-  return {rounds, owners, weights};
+function thoughtIndices(entry) {
+  const content = entry?.message?.content;
+  return entry?.type === 'message' && entry.message?.role === 'assistant' && Array.isArray(content)
+    ? content.flatMap((block, i) => block?.type === 'thinking' ? [i] : []) : [];
+}
+
+function emptyAfterThinking(i) {
+  const original = state.original[i]?.message?.content, message = state.entries[i]?.message;
+  return message?.role === 'assistant' && Array.isArray(message.content) && !message.content.length &&
+    state.original[i]?.message?.role === 'assistant' && Array.isArray(original) && original.length > 0 && original.every(b => b?.type === 'thinking');
+}
+function isRemoved(i) { return state.hiddenRows.has(i); }
+
+function leafUnder(index) {
+  if (index === null || !state.graph.nodes.has(index)) return state.graph.active;
+  let leaf = index;
+  while (state.graph.nodes.get(leaf)?.children.length) leaf = state.graph.nodes.get(leaf).children.at(-1);
+  return leaf;
+}
+
+function refreshGraph(prefer = state.cursor) {
+  const priorPath = state.graph ? pathTo(prefer) : [];
+  const priorBranch = state.graph && state.browseLeaf !== null && state.graph.nodes.has(state.browseLeaf)
+    ? pathTo(state.browseLeaf) : [];
+  state.hiddenRows = new Set(state.removed);
+  for (const i of state.edits.keys()) if (emptyAfterThinking(i)) state.hiddenRows.add(i);
+  const graphLines = state.lastValid.map((entry, i) => isRemoved(i) ? state.original[i] ?? entry : entry);
+  state.graph = buildSessionGraph(graphLines, state.hiddenRows);
+  const active = pathTo(state.graph.active, state.graph);
+  state.cursor = state.graph.nodes.has(prefer) && !isRemoved(prefer) ? prefer :
+    priorPath.findLast(i => state.graph.nodes.has(i) && !isRemoved(i)) ??
+    active.find(i => state.graph.nodes.get(i).turn > 0) ?? state.graph.roots[0] ?? null;
+  const branchSurvives = state.browseLeaf !== null && state.graph.nodes.has(state.browseLeaf) && !isRemoved(state.browseLeaf);
+  if (!branchSurvives) {
+    const survivor = priorBranch.findLast(i => state.graph.nodes.has(i) && !isRemoved(i));
+    state.browseLeaf = survivor !== undefined ? leafUnder(survivor) : state.graph.active;
+  }
+  state.collapsed = new Set([...state.collapsed].filter(id => state.graph.groups.has(id)));
+  for (const i of pathTo(state.cursor)) if (state.graph.owners.get(i) !== currentGroup()?.id) state.collapsed.delete(state.graph.owners.get(i));
 }
 
 async function openFile(path, prompt = true) {
   if (prompt && !canLeave()) return;
+  const guard = prompt ? draftGuardToken() : '';
   const request = ++navigation;
   notice();
   try {
     const data = await api('/api/file?path=' + encodeURIComponent(path));
     if (request !== navigation) return;
+    if (prompt && guard !== draftGuardToken() && !canLeave()) return;
+    discardChecks(state);
     const entries = data.lines.map(parse);
     const originalWorkspace = typeof entries[0]?.cwd === 'string' ? entries[0].cwd : '';
-    state = {...data, originalWorkspace, entries, ...groupEntries(entries, data.lines), active:-1, edits:new Map(), saved:new Map(), unsaved:new Set(), saving:false};
+    state = {...data, originalWorkspace, entries:entries.slice(), original:entries, lastValid:entries.slice(),
+      edits:new Map(), removed:new Set(), saved:{edits:new Map(), removed:new Set()}, rawModes:new Set(),
+      normalizedPrevious:new Map(),
+      collapsed:new Set(), outlineFold:new Set(), filters:new Set(Object.keys(FILTER_LABELS)), foldState:new Map(), openFeedback:new Set(),
+      cursor:null, browseLeaf:null, saving:false, undo:null, report:null, checking:false, checkError:'', tools:'unknown'};
     $('location').value = data.path;
     $('file-name').textContent = data.path.split(/[/\\]/).at(-1);
     $('file-name').title = data.path;
     $('result').hidden = true;
-    $('node-tip').hidden = true;
+    $('tools-mode').value = state.tools;
+    $('checks').open = false;
+    $('removed-panel').open = false;
+    $('rail-scroll').scrollLeft = $('rail-scroll').scrollTop = 0;
+    hideTip();
     show('editor');
-    renderRail();
-    updateCounts();
-    selectRound(state.rounds.length > 1 ? 1 : 0);
+    refreshGraph();
+    renderFilters(); renderRail(); renderRound(); renderRemoved(); updateCounts();
+    window.scrollTo(0, 0);
+    scheduleCheck(0);
   } catch (error) { if (request === navigation) notice(error.message); }
 }
 
-function renderRail() {
-  $('rail').innerHTML = state.rounds.filter(r => r.end >= r.first || state.rounds.length === 1).map(r =>
-    `<button class="node" data-round="${r.number}"><span class="node-label">${r.number ? String(r.number).padStart(2,'0') : t('设置')}</span></button>`).join('');
-  state.nodes = new Map([...$('rail').children].map(node => [Number(node.dataset.round), node]));
-  for (const number of state.nodes.keys()) updateNode(number);
-  const empty = state.rounds.length < 2;
-  $('first').disabled = $('last').disabled = $('split').disabled = empty;
-  $('jump-form').hidden = empty;
-  $('jump-round').max = state.rounds.length - 1;
-  $('save').disabled = false;
-}
-
-function nodeDescription(number) {
-  const round = state.rounds[number];
-  const title = number ? `${t('第 {n} 轮', {n:number})} · ${userPreview(state.entries[round.first])}` : t('会话设置 · 会话头与初始配置');
-  return title + (round.changed ? ` · ${t('已修改')}` : '');
-}
-
-function updateNode(number) {
-  const node = state.nodes.get(number);
-  if (!node) return;
-  const round = state.rounds[number];
-  // Keep size differences visible without letting one large tool output dominate the whole rail.
-  const span = number ? 47 + 19 * Math.log10(1 + round.weight / 80) : 70;
-  node.style.setProperty('--span', `${span.toFixed(2)}px`);
-  node.classList.toggle('changed', round.changed > 0);
-  node.setAttribute('aria-label', nodeDescription(number));
-}
-
-function showTip(node) {
-  const tip = $('node-tip');
-  tip.textContent = nodeDescription(Number(node.dataset.round));
-  tip.hidden = false;
-  const mast = $('mast-inner').getBoundingClientRect(), box = node.getBoundingClientRect();
-  const margin = tip.offsetWidth / 2 + 8;
-  tip.style.left = `${Math.max(margin, Math.min(mast.width - margin, box.left + box.width / 2 - mast.left))}px`;
-}
-function hideTip() { $('node-tip').hidden = true; }
-
-function selectRound(number, focus = false) {
-  const node = state?.nodes.get(number);
-  if (!node) return;
-  state.nodes.get(state.active)?.removeAttribute('aria-current');
-  state.active = number;
-  $('jump-round').value = number || '';
-  node.setAttribute('aria-current', 'true');
+function selectRow(index, {scroll = true, focus = false} = {}) {
+  const id = state.graph.owners.get(index) ?? (state.graph.groups.has(index) ? index : null);
+  if (id === null) return;
+  // Keep the chosen branch endpoint while moving between turns on that branch.
+  // Changing to a row outside the browsed path switches to that row's branch.
+  const branchPath = state.browseLeaf !== null && state.graph.nodes.has(state.browseLeaf)
+    ? pathTo(state.browseLeaf) : [];
+  if (!branchPath.includes(index)) state.browseLeaf = leafUnder(index);
+  state.cursor = index;
+  const parents = pathTo(index).map(i => state.graph.owners.get(i));
+  let expand = false;
+  for (const parent of parents) if (parent !== id && state.collapsed.delete(parent)) expand = true;
   hideTip();
+  if (expand || !state.layout.boxes.has(id)) renderRail();
+  else {
+    $('rail').querySelector('[aria-current=true]')?.removeAttribute('aria-current');
+    $('rail').querySelector(`[data-group="${id}"]`)?.setAttribute('aria-current', 'true');
+    updateBranchStatus();
+  }
   renderRound();
-  const scroll = $('rail-scroll');
-  const bounds = scroll.getBoundingClientRect(), target = node.getBoundingClientRect();
-  if (target.left < bounds.left || target.right > bounds.right) {
-    scroll.scrollLeft += target.left + target.width / 2 - (bounds.left + bounds.width / 2);
-  }
-  window.scrollTo(0, 0);
-  if (focus) node.focus({preventScroll:true});
+  railTarget(id, focus);
+  if (scroll) window.scrollTo(0, 0);
 }
 
-function roundNavigation(event) {
-  const btn = event.target.closest('.node');
-  if (!btn || !state) return;
-  let next;
-  if (event.key === 'ArrowLeft') next = btn.previousElementSibling;
-  else if (event.key === 'ArrowRight') next = btn.nextElementSibling;
-  else if (event.key === 'Home') next = $('rail').firstElementChild;
-  else if (event.key === 'End') next = $('rail').lastElementChild;
-  else return;
-  if (next) { event.preventDefault(); selectRound(Number(next.dataset.round), true); }
+function browsedBranch() {
+  const leaf = state.browseLeaf !== null && state.graph.nodes.has(state.browseLeaf)
+    ? state.browseLeaf : state.graph.active;
+  return pathTo(leaf);
 }
 
-const names = {session:'会话头', model_change:'模型切换', thinking_level_change:'思考强度',
-  compaction:'压缩摘要', branch_summary:'分支摘要', context_edit:'上下文改写', label:'标签',
-  custom_message:'扩展消息', custom:'扩展数据', usage:'用量记录'};
-const roles = {user:'用户输入', assistant:'Agent 消息', toolResult:'工具结果', system:'系统提示'};
-
-function recordLabel(entry) {
-  if (!entry) return t('JSON 需要修正');
-  if (entry.type === 'message') return Object.hasOwn(roles, entry.message?.role) ? t(roles[entry.message.role]) : entry.message?.role || t('消息');
-  return Object.hasOwn(names, entry.type) ? t(names[entry.type]) : entry.type;
-}
-
-function recordHint(entry) {
-  if (!entry) return '';
-  if (entry.type === 'model_change') return [entry.provider, entry.modelId].filter(Boolean).join('/');
-  if (entry.type === 'thinking_level_change') return entry.thinkingLevel;
-  if (entry.type === 'session') return `v${entry.version ?? 1} · ${entry.cwd || ''}`;
-  return entry.message?.model || entry.message?.toolName || entry.customType || '';
-}
-
-function fieldsFor(entry) {
-  const fields = [];
-  const message = entry?.type === 'message' ? entry.message : null;
-  function add(title, path, value, open = false, warn = '') {
-    if (typeof value === 'string') fields.push({title, path, value, open, warn});
-  }
-  if (message) {
-    const role = message.role;
-    const open = role === 'user' || role === 'assistant';
-    if (typeof message.content === 'string') add(t('正文'), ['message','content'], message.content, open);
-    if (Array.isArray(message.content)) message.content.forEach((block, index) => {
-      const path = ['message','content',index];
-      if (block?.type === 'text') add(t(role === 'assistant' ? 'Agent 回复' : '正文'), [...path,'text'], block.text, open);
-      if (block?.type === 'thinking') add(t('Agent 思考'), [...path,'thinking'], block.thinking, false,
-        block.thinkingSignature ? t('带签名；修改后部分模型可能不接受。') : '');
-      if (block?.type === 'toolCall' || block?.type === 'toolUse') add(t('工具调用 · 名称'), [...path,'name'], block.name);
-    });
-    if (role === 'system' && message.sections && typeof message.sections === 'object') {
-      for (const [key, value] of Object.entries(message.sections)) add(key, ['message','sections',key], value);
-    }
-  } else if (entry) {
-    const key = {compaction:'summary', branch_summary:'summary', custom_message:'content', label:'label',
-      model_change:'modelId', thinking_level_change:'thinkingLevel', context_edit:'replacement'};
-    if (Object.hasOwn(key, entry.type)) add(t('内容'), [key[entry.type]], entry[key[entry.type]]);
-  }
-  return fields;
-}
-
-function recordHTML(i, rawMode = false) {
-  const entry = state.entries[i];
-  const fields = fieldsFor(entry);
-  const raw = rawMode || !fields.length;
-  const changed = state.edits.has(i);
-  const content = raw ? `<details class="part" ${rawMode || !entry ? 'open' : ''}><summary><b>${t('完整 JSON')}</b></summary><div class="part-body">
-    <textarea class="raw" rows="9" aria-label="${t('条目 {n} 的完整 JSON', {n:i})}" data-raw="${i}" spellcheck="false">\n${esc(state.edits.get(i) ?? state.lines[i])}</textarea>
-    <small class="warn" data-invalid ${entry ? 'hidden' : ''}>${t('请输入包含 type 字段的有效 JSON 对象。')}</small></div></details>` : fields.map((field, j) => `
-    <details class="part" ${field.open ? 'open' : ''}><summary><b>${esc(field.title)}</b>${field.warn ? `<small class="warn">${esc(field.warn)}</small>` : ''}</summary>
-    <div class="part-body"><textarea rows="${Math.max(2, Math.min(12, Math.ceil(field.value.length / 100) + field.value.split('\n').length - 1))}" data-field="${j}" aria-label="${esc(t('条目 {n} · {field}', {n:i, field:field.title}))}" spellcheck="false">\n${esc(field.value)}</textarea></div></details>`).join('');
-  return `<article class="record${changed ? ' changed' : ''}" data-entry="${i}"><div class="lineup record-head">
-    <div class="lineup"><h3>${esc(recordLabel(entry))}</h3><small>${esc(recordHint(entry))}</small><small class="mono">#${i}</small>${state.contextNotes.has(i) ? `<small class="warn">${t(state.contextNotes.get(i))}</small>` : ''}<small class="record-badge" ${changed ? '' : 'hidden'}>${t('已修改')}</small></div>
-    <div class="lineup"><button type="button" data-reset ${changed ? '' : 'hidden'}>${t('还原')}</button>
-    ${fields.length || rawMode ? `<button type="button" data-toggle="${raw ? 'form' : 'raw'}" ${!entry ? 'disabled' : ''}>${t(raw ? '返回表单' : '编辑 JSON')}</button>` : ''}</div>
-    </div>${content}</article>`;
-}
-
-function getContextNotes() {
-  const entries = state.entries;
-  const last = entries.at(-1);
-  const notes = new Map();
-  if (!last?.id || last.type === 'session' || !('parentId' in last)) return notes;
-  const byId = new Map(entries.flatMap((entry, i) => entry?.id && entry.type !== 'session' ? [[entry.id, i]] : []));
-  const chain = new Set();
-  let i = entries.length - 1;
-  while (i !== undefined && !chain.has(i)) {
-    chain.add(i);
-    i = byId.get(entries[i].parentId);
-  }
-  const compacted = [...chain].find(i => entries[i].type === 'compaction');
-  const kept = byId.get(entries[compacted]?.firstKeptEntryId);
-  const replaced = new Set([...chain].filter(i => entries[i].type === 'context_edit').map(i => entries[i].targetId));
-  entries.forEach((entry, i) => {
-    if (!entry || entry.type !== 'message' || entry.message?.role === 'system') return;
-    if (!chain.has(i)) notes.set(i, '不在当前分支');
-    else if (kept !== undefined && i < kept) notes.set(i, '已归入压缩摘要');
-    else if (replaced.has(entry.id)) notes.set(i, '受上下文改写覆盖');
-  });
-  return notes;
-}
-
-function renderRound(preserve = false) {
-  const prior = new Map(preserve ? [...$('round').querySelectorAll('.record')].map(card => [Number(card.dataset.entry), {
-    raw: card.querySelector('[data-toggle="form"]') !== null, open: [...card.querySelectorAll('details')].map(part => part.open),
-  }]) : []);
-  state.contextNotes = getContextNotes();
-  const number = state.active;
-  const round = state.rounds[number];
-  const stamp = state.entries[round.first]?.timestamp;
-  const time = typeof stamp === 'string' && !Number.isNaN(Date.parse(stamp)) ? new Date(stamp).toLocaleString(document.documentElement.lang, {hour12:false}) : '';
-  let content = '';
-  for (let i = round.first; i <= round.end; i++) content += recordHTML(i, prior.get(i)?.raw);
-  $('round').innerHTML = `<div class="lineup round-head"><div>
-    <h2>${number ? t('第 {n} 轮', {n:number}) : t('会话设置')}</h2><p class="dim">${[time, t('条目：{n}', {n:round.end - round.first + 1})].filter(Boolean).join(' · ')}</p></div>
-    <div class="lineup"><button id="prev-round" ${number <= 1 ? 'disabled' : ''}>${t('‹ 上一轮')}</button><button id="next-round" ${number >= state.rounds.length - 1 ? 'disabled' : ''}>${t('下一轮 ›')}</button>
-    ${content ? '<button id="fold-round"></button>' : ''}</div></div>
-    ${content || `<p class="dim">${t('这个文件没有会话条目。')}</p>`}`;
-  for (const [i, saved] of prior) $('round').querySelectorAll(`[data-entry="${i}"] details`).forEach((part, j) => { part.open = saved.open[j] ?? part.open; });
-  updateFoldButton();
-}
-
-function updateFoldButton() {
-  if ($('fold-round')) $('fold-round').textContent = t($('round').querySelector('details[open]') ? '收起内容' : '展开内容');
+function stepRound(dir) {
+  const group = currentGroup();
+  const moments = [...new Map(browsedBranch().map(i => [state.graph.nodes.get(i).turn, i])).entries()];
+  const index = moments.findIndex(([turn]) => turn === group?.turn);
+  const dest = moments[index + dir];
+  if (dest) selectRow(dest[1], {focus:true});
 }
 
 function updateCounts() {
-  const changedRounds = state.rounds.filter(r => r.changed && r.number).length;
-  $('counts').textContent = [t('{n} 轮', {n:state.rounds.length - 1}), changedRounds && t('{n} 轮已修改', {n:changedRounds}), state.rounds[0].changed && t('设置已修改'), hasUnsaved() && t('未保存')].filter(Boolean).join(' · ');
+  const dirty = new Set([...state.edits.keys(), ...state.removed]);
+  const owner = i => state.graph.nodes.get(i)?.turn ?? i;
+  const changed = new Set([...dirty].filter(i => i !== 0).map(owner));
+  $('counts').textContent = [t('{n} 轮', {n:state.graph.turns.size - Number(state.graph.turns.has(0))}),
+    changed.size && t('{n} 轮已修改', {n:changed.size}), dirty.has(0) && t('设置已修改'), hasUnsaved() && t('未保存')].filter(Boolean).join(' · ');
+  $('clear-thinking').disabled = !state.entries.some((entry,i) => !isRemoved(i) && thoughtIndices(entry).length);
+  $('save').disabled = state.saving;
 }
 
-function setDraft(i, raw, entry) {
-  const old = state.edits.has(i);
+function exportData(session = state) {
+  return {path:session.path, revision:session.revision, changes:Object.fromEntries(session.edits), removed:[...session.removed], tools:session.tools};
+}
+
+function scheduleCheck(delay = 300) {
+  const session = state;
+  if (!session) return;
+  discardChecks(session);
+  const controller = new AbortController();
+  session.controller = controller;
+  session.checking = true;
+  session.checkError = '';
+  session.report = null;
+  renderChecks();
+  session.timer = setTimeout(async () => {
+    try {
+      const result = await api('/api/inspect', exportData(session), controller.signal);
+      if (state !== session || controller.signal.aborted) return;
+      session.report = result;
+    } catch (error) {
+      if (state !== session || controller.signal.aborted) return;
+      session.report = null;
+      session.checkError = error.message;
+      $('checks').open = true;
+    } finally {
+      if (state === session && !controller.signal.aborted) {
+        session.checking = false;
+        renderChecks();
+      }
+    }
+  }, delay);
+}
+
+function setDraft(i, raw) {
+  const old = state.lastValid[i];
+  const previousRaw = state.edits.get(i) ?? state.lines[i];
   if (raw === state.lines[i]) state.edits.delete(i);
   else state.edits.set(i, raw);
-  if (state.edits.get(i) === state.saved.get(i)) state.unsaved.delete(i);
-  else state.unsaved.add(i);
+  const entry = parse(raw);
   state.entries[i] = entry;
-  const changed = state.edits.has(i);
-  const number = state.owners[i];
-  const round = state.rounds[number];
-  const weight = entry ? JSON.stringify(entry).length : raw.length;
-  round.weight += weight - state.weights[i];
-  state.weights[i] = weight;
-  round.changed += Number(changed) - Number(old);
-  updateNode(number);
-  updateCounts();
-  const card = $('round').querySelector(`[data-entry="${i}"]`);
-  card.classList.toggle('changed', changed);
-  card.querySelector('.record-badge').hidden = !changed;
-  card.querySelector('[data-reset]').hidden = !changed;
+  if (entry) state.lastValid[i] = entry;
+  if (emptyAfterThinking(i)) {
+    if (!state.normalizedPrevious.has(i)) state.normalizedPrevious.set(i, previousRaw);
+  } else {
+    state.normalizedPrevious.delete(i);
+  }
+  return Boolean(entry && ['id','parentId','type','version'].some(key => old?.[key] !== entry[key]) ||
+    entry && old?.message?.role !== entry.message?.role);
+}
+
+function refreshAfterChange(prefer = state.cursor) {
+  refreshGraph(prefer);
+  renderRail(); renderRound(); renderRemoved(); updateCounts(); scheduleCheck(0);
+}
+
+function restoreEditFocus(i, prior) {
+  if (!prior) return;
+  const card = $('round').querySelector(`article[data-entry="${i}"]`);
+  const textarea = prior.raw
+    ? card?.querySelector('textarea[data-raw]')
+    : [...(card?.querySelectorAll('textarea[data-field]') ?? [])].find(item => item.dataset.field === prior.field);
+  if (!textarea) return;
+  textarea.focus({preventScroll:true});
+  try { textarea.setSelectionRange(prior.start, prior.end); } catch {}
+  textarea.scrollTop = prior.scrollTop;
 }
 
 function editEntry(event) {
   const input = event.target;
   const card = input.closest('[data-entry]');
   if (!card || input.tagName !== 'TEXTAREA') return;
-  const i = Number(card.dataset.entry);
-  if ('raw' in input.dataset) {
-    const entry = parse(input.value);
-    setDraft(i, input.value, entry);
-    card.querySelector('[data-invalid]').hidden = !!entry;
-    const toggle = card.querySelector('[data-toggle]');
-    if (toggle) toggle.disabled = !entry;
+  const i = Number(card.dataset.entry), rawMode = 'raw' in input.dataset;
+  const previous = state.edits.get(i) ?? state.lines[i];
+  const before = parse(previous);
+  let raw = input.value;
+  if (!rawMode) {
+    if (!before) return notice(t('先修正原始 JSON，再编辑文本。'));
+    if (unsafeNumbers(before)) {
+      state.rawModes.add(i);
+      state.foldState.set(detailKey(i,'raw'), true);
+      renderRound();
+      $('round').querySelector(`[data-entry="${i}"] textarea[data-raw]`)?.focus();
+      return notice(t('当前浏览器无法无损保存此条目的大数。请直接编辑原始 JSON。'));
+    }
+    const path = JSON.parse(input.dataset.field);
+    const container = path.slice(0,-1).reduce((value,key) => value && Object.hasOwn(value,key) ? value[key] : null, before);
+    if (!container || !Object.hasOwn(container,path.at(-1))) return notice(t('字段已变化，请重新打开条目。'));
+    container[path.at(-1)] = input.value;
+    const compact = JSON.stringify(before);
+    raw = compact === JSON.stringify(state.original[i]) ? state.lines[i] : JSON.stringify(before, null, 2);
+  }
+  if (previous === raw) return;
+  notice();
+  state.undo = null;
+  const focus = {raw:rawMode, field:input.dataset.field, start:input.selectionStart, end:input.selectionEnd, scrollTop:input.scrollTop};
+  const structural = setDraft(i, raw);
+  if (structural || isRemoved(i) !== (state.removed.has(i) || emptyAfterThinking(i))) {
+    // A raw parent/role edit can change which turn owns this row. Re-render the
+    // complete body so delete/fold actions always describe what is on screen.
+    refreshGraph(i);
+    renderRail(); renderRound(); renderRemoved(); updateCounts(); scheduleCheck();
+    if (isRemoved(i)) $('removed-panel').open = true;
+    restoreEditFocus(i, focus);
     return;
   }
-  const entry = structuredClone(state.entries[i]);
-  const {path} = fieldsFor(entry)[Number(input.dataset.field)];
-  const container = path.slice(0, -1).reduce((value, key) => value[key], entry);
-  container[path.at(-1)] = input.value;
-  const original = parse(state.lines[i]);
-  const raw = JSON.stringify(entry);
-  setDraft(i, raw === JSON.stringify(original) ? state.lines[i] : JSON.stringify(entry, null, 2), entry);
+  card.classList.toggle('changed', state.edits.has(i));
+  card.querySelector('.record-badge').hidden = !state.edits.has(i);
+  card.querySelector('[data-reset]').hidden = !state.edits.has(i);
+  const invalid = card.querySelector('[data-invalid]');
+  const toggle = card.querySelector('[data-toggle]');
+  if (invalid) invalid.hidden = !!state.entries[i];
+  if (toggle) toggle.disabled = !state.entries[i];
+  renderRail(); renderOutline(); renderRemoved(); updateCounts(); scheduleCheck();
+}
+
+function openRemoval(mode, row = null, block = null) {
+  const selected = currentGroup();
+  state.removal = {mode, row, block, turn:selected?.turn, rows:groupRoundRows(selected)};
+  $('delete-turns').hidden = mode !== 'turns';
+  $('delete-title').textContent = t(({turns:'选择要删除的轮次', turn:'删除本轮', record:'删除记录', thought:'删除此思考块', roundThinking:'删除本轮思考', allThinking:'删除全会话思考'})[mode]);
+  $('delete-help').textContent = t(mode === 'turn' || mode === 'turns'
+    ? '所选轮次的各分支片段都会移除；后续轮次保留，父引用会重新连接。' : mode === 'roundThinking'
+      ? '本轮各分支片段的思考都会移除；普通回复和工具记录不动。' : '只修改草稿，不覆盖源会话；删除后可撤销。');
+  $('delete-items').innerHTML = mode === 'turns' ? [...state.graph.turns.values()].filter(turn => turn.number).map(turn =>
+    `<label><input type="checkbox" name="turn" value="${turn.id}" ${turn.id === selected?.turn ? 'checked' : ''}> ${t('第 {n} 轮',{n:turn.number})} · ${esc(userPreview(state.entries[turn.id]))}</label>`).join('') : '';
+  updateRemovalCount();
+  $('delete-dialog').showModal();
+}
+
+function removalPlan() {
+  const {mode,row,block,turn} = state.removal;
+  let entries = [], thoughts = [];
+  if (mode === 'record') entries = isRemoved(row) ? [] : [row];
+  else if (mode === 'turn') entries = state.graph.turns.get(turn)?.items ?? [];
+  else if (mode === 'turns') entries = [...$('delete-items').querySelectorAll('input:checked')].flatMap(box => state.graph.turns.get(Number(box.value))?.items ?? []);
+  else if (mode === 'thought') thoughts = [[row,[block]]];
+  else {
+    const scope = mode === 'roundThinking' ? state.graph.turns.get(turn)?.items ?? [] : [...state.entries.keys()];
+    thoughts = scope.filter(i => !isRemoved(i)).map(i => [i,thoughtIndices(state.entries[i])]).filter(([,blocks]) => blocks.length);
+  }
+  return {entries, thoughts};
+}
+
+function updateRemovalCount() {
+  const {entries,thoughts} = removalPlan();
+  const count = entries.length || thoughts.reduce((sum,[,blocks]) => sum + blocks.length, 0);
+  $('delete-count').textContent = t(entries.length ? '将删除 {n} 条记录。' : '将删除 {n} 个思考块。',{n:count});
+  $('apply-delete').disabled = count === 0;
+}
+
+function applyRemoval(event) {
+  event.preventDefault();
+  const {entries,thoughts} = removalPlan();
+  const updates = [];
+  for (const [i,blocks] of thoughts) {
+    const raw = state.edits.get(i) ?? state.lines[i];
+    const entry = parse(raw);
+    if (!entry || unsafeNumbers(entry)) {
+      $('delete-count').textContent = t('有条目不能无损重写，请直接编辑其原始 JSON。没有删除任何内容。');
+      return;
+    }
+    entry.message.content = entry.message.content.filter((_,n) => !blocks.includes(n));
+    updates.push([i, JSON.stringify(entry, null, 2)]);
+  }
+  if (!entries.length && !updates.length) return;
+  state.undo = {entries, drafts:updates.map(([i]) => [i,state.edits.get(i) ?? state.lines[i]])};
+  entries.forEach(i => state.removed.add(i));
+  updates.forEach(([i,raw]) => setDraft(i,raw));
+  $('delete-dialog').close();
+  refreshAfterChange();
+  $('removed-panel').open = true;
+}
+
+function undoRemoval() {
+  const undo = state.undo;
+  if (!undo) return;
+  state.undo = null;
+  undo.entries.forEach(i => state.removed.delete(i));
+  undo.drafts.forEach(([i,raw]) => setDraft(i,raw));
+  refreshAfterChange();
 }
 
 function clickRound(event) {
   const button = event.target.closest('button');
   if (!button) return;
-  if (button.id === 'prev-round') return selectRound(state.active - 1, true);
-  if (button.id === 'next-round') return selectRound(state.active + 1, true);
+  if (button.id === 'prev-round') return stepRound(-1);
+  if (button.id === 'next-round') return stepRound(1);
+  if (button.id === 'delete-current-turn') return openRemoval('turn');
+  if (button.id === 'clear-round-thinking') return openRemoval('roundThinking');
   if (button.id === 'fold-round') {
-    const parts = [...$('round').querySelectorAll('details')];
+    const parts = [...$('round').querySelectorAll('details.part')];
     const expand = parts.every(part => !part.open);
-    for (const part of parts) part.open = expand;
-    updateFoldButton();
-    return;
+    for (const part of parts) { part.open = expand; state.foldState.set(part.dataset.foldKey, expand); }
+    return updateFoldButton();
   }
   const card = button.closest('[data-entry]');
   if (!card) return;
   const i = Number(card.dataset.entry);
-  if ('reset' in button.dataset) setDraft(i, state.lines[i], parse(state.lines[i]));
-  if ('toggle' in button.dataset || 'reset' in button.dataset) {
-    const raw = button.dataset.toggle === 'raw';
-    card.outerHTML = recordHTML(i, raw);
+  if ('branchHere' in button.dataset) return openSaveDialog(i);
+  if ('removeRecord' in button.dataset) return openRemoval('record', i);
+  if ('removeThought' in button.dataset) return openRemoval('thought', i, Number(button.dataset.removeThought));
+  if ('reset' in button.dataset) {
+    state.undo = null; setDraft(i,state.lines[i]); refreshAfterChange(i);
+  } else if ('toggle' in button.dataset) {
+    if (button.dataset.toggle === 'raw') { state.rawModes.add(i); state.foldState.set(detailKey(i,'raw'), true); }
+    else state.rawModes.delete(i);
+    renderRound();
     const replacement = $('round').querySelector(`[data-entry="${i}"]`);
-    (raw ? replacement.querySelector('textarea') : replacement.querySelector('[data-toggle], summary, textarea'))?.focus({preventScroll:true});
-    updateFoldButton();
+    (button.dataset.toggle === 'raw' ? replacement?.querySelector('[data-raw]') : replacement?.querySelector('[data-toggle]'))?.focus({preventScroll:true});
   }
 }
 
@@ -418,54 +482,139 @@ function publish(path) {
   $('result').hidden = false;
 }
 
-function exportData(session) {
-  return {path:session.path, revision:session.revision, changes:Object.fromEntries(session.edits)};
-}
-
-async function save(options) {
-  const session = state;
+async function save(options, leaf, acknowledged, session = state) {
   if (!session || session.saving) return false;
   notice();
   session.saving = true;
-  const snapshot = new Map(session.edits);
+  const snapshot = {edits:new Map(session.edits), removed:new Set(session.removed)};
   try {
-    const {path} = await api('/api/save', {...exportData(session), options});
+    const result = await api('/api/save', {...exportData(session), options, leaf, acknowledged});
     if (state !== session) return false;
-    session.saved = snapshot;
-    session.unsaved = new Set([...new Set([...session.edits.keys(), ...snapshot.keys()])].filter(i => session.edits.get(i) !== snapshot.get(i)));
-    updateCounts();
-    publish(path);
+    if (leaf === null && !result.header_cwd_override) session.saved = snapshot;
+    publish(result.path);
+    if (result.header_cwd_override) notice(t('副本已保存，但会话头中的工作区修改被另存设置覆盖，仍标记为未保存。'));
     return true;
-  } finally { session.saving = false; }
+  } finally { session.saving = false; if (state === session) updateCounts(); }
 }
 
+let splitScope = [], splitId = 0, splitReport = null, splitting = false;
+function splitData() {
+  const from = Number($('from').value), to = Number($('to').value);
+  const start = splitScope.find(scope => scope.turn === from), end = splitScope.find(scope => scope.turn === to);
+  if (!start || !end || start.first > end.last) return null;
+  return {...exportData(), from:start.first, to:end.last, branch:splitScope.at(-1).last};
+}
+function allowSplit() {
+  const risk = splitReport?.findings.some(item => item.severity === 'warning');
+  $('split-accept-row').hidden = !risk;
+  $('export-split').disabled = splitting || !splitReport || splitReport.findings.some(item => item.severity === 'error') || (risk && !$('split-accept').checked);
+}
+async function inspectSplit() {
+  const id = ++splitId, data = splitData();
+  splitReport = null; $('split-accept').checked = false; $('split-error').textContent = ''; allowSplit();
+  if (!data) return renderReview('split-checks', null, t('结束轮次不能早于开始轮次。'));
+  renderReview('split-checks', null);
+  try {
+    const report = await api('/api/inspect', data);
+    if (id !== splitId) return;
+    splitReport = report;
+    renderReview('split-checks', report);
+  } catch (error) { if (id === splitId) renderReview('split-checks', null, error.message); }
+  finally { if (id === splitId) allowSplit(); }
+}
+function openSplit() {
+  const groups = new Map();
+  for (const i of browsedBranch()) {
+    const turn = state.graph.nodes.get(i).turn;
+    if (!turn) continue;
+    const group = groups.get(turn);
+    if (group) group.last = i;
+    else groups.set(turn,{turn,first:i,last:i});
+  }
+  splitScope = [...groups.values()];
+  if (!splitScope.length) return notice(t('当前分支没有可拆分的轮次。'));
+  const options = splitScope.map(({turn}) => `<option value="${turn}">${esc(turnTitle(turn))} · ${esc(userPreview(state.entries[turn]))}</option>`).join('');
+  const selected = groups.has(currentGroup()?.turn) ? currentGroup().turn : splitScope[0].turn;
+  for (const id of ['from','to']) { $(id).innerHTML = options; $(id).value = selected; }
+  $('split-dialog').showModal();
+  inspectSplit();
+}
 async function split(event) {
   event.preventDefault();
-  const from = Number($('from').value), to = Number($('to').value);
-  if (to < from) { $('split-error').textContent = t('结束轮次不能早于开始轮次。'); return; }
-  $('split-error').textContent = '';
-  $('export-split').disabled = true;
+  const data = splitData();
+  if (!data || $('export-split').disabled) return;
+  splitting = true; allowSplit();
   try {
-    const {path} = await api('/api/split', {...exportData(state), from:state.rounds[from].first, to:state.rounds[to].end});
+    const {path} = await api('/api/split', {...data, acknowledged:$('split-accept').checked});
     $('split-dialog').close();
     publish(path);
   } catch (error) { $('split-error').textContent = error.message; }
-  finally { $('export-split').disabled = false; }
+  finally { splitting = false; allowSplit(); }
 }
 
-async function merge(event) {
+let mergePair = null, mergeReport = null, mergeRequest = 0, merging = false;
+function updateMergeDialog() {
+  const risk = mergeReport?.findings.some(item => item.severity === 'warning');
+  const errors = mergeReport?.findings.some(item => item.severity === 'error');
+  $('merge-accept-row').hidden = !risk;
+  $('export-merge').disabled = merging || !mergeReport || errors || (risk && !$('merge-accept').checked);
+  $('cancel-merge').disabled = merging;
+  $('export-merge').textContent = t(merging ? '正在合并…' : '合并到桌面');
+}
+async function inspectMerge() {
+  const id = ++mergeRequest;
+  mergeReport = null;
+  $('merge-accept').checked = false;
+  $('merge-error').textContent = '';
+  renderReview('merge-checks', null);
+  updateMergeDialog();
+  try {
+    const report = await api('/api/merge', {a:mergePair.a, b:mergePair.b, preview:true});
+    if (id !== mergeRequest || !$('merge-dialog').open) return;
+    mergeReport = report;
+    renderReview('merge-checks', report);
+  } catch (error) {
+    if (id !== mergeRequest || !$('merge-dialog').open) return;
+    $('merge-checks').textContent = '';
+    $('merge-error').textContent = error.message;
+  } finally {
+    if (id === mergeRequest && $('merge-dialog').open) updateMergeDialog();
+  }
+}
+function merge(event) {
   event.preventDefault();
   const a = $('merge-a').value, b = $('merge-b').value;
-  if (a === b) { notice(t('请为前段和后段选择不同文件。')); return; }
-  const button = event.submitter;
-  if (button) button.disabled = true;
-  notice();
+  if (a === b) return notice(t('请为前段和后段选择不同文件。'));
+  if ($('merge-dialog').open) return;
+  mergePair = {a, b};
+  mergeReport = null;
+  $('merge-files').textContent = `${a}\n${b}`;
+  $('merge-error').textContent = '';
+  $('merge-accept').checked = false;
+  $('merge-dialog').showModal();
+  inspectMerge();
+}
+async function submitMerge(event) {
+  event.preventDefault();
+  if (!mergePair || merging || $('export-merge').disabled) return;
+  const pair = mergePair;
+  const id = ++mergeRequest;
+  merging = true;
+  $('merge-error').textContent = '';
+  updateMergeDialog();
   try {
-    const {path} = await api('/api/merge', {a,b});
+    const {path} = await api('/api/merge', {a:pair.a, b:pair.b, acknowledged:$('merge-accept').checked});
+    if (id !== mergeRequest) return;
+    merging = false;
+    $('merge-dialog').close();
     await openFile(path);
     if (state?.path === path) publish(path);
-  } catch (error) { notice(error.message); }
-  finally { if (button) button.disabled = false; }
+  } catch (error) {
+    if (id !== mergeRequest) return;
+    merging = false;
+    $('merge-error').textContent = error.message;
+    updateMergeDialog();
+  }
 }
 
 $('open-form').addEventListener('submit', event => {
@@ -480,36 +629,117 @@ $('library').addEventListener('click', event => {
 });
 $('round').addEventListener('input', editEntry);
 $('round').addEventListener('click', clickRound);
-$('round').addEventListener('toggle', updateFoldButton, true);
+$('round').addEventListener('toggle', event => {
+  const key = event.target.dataset.foldKey;
+  if (key && state && event.target.isConnected) {
+    state.foldState.set(key, event.target.open);
+    updateFoldButton();
+  }
+  if (state && event.target.matches('.row-checks') && event.target.isConnected) {
+    const i = Number(event.target.parentElement.dataset.rowChecks);
+    if (event.target.open) state.openFeedback.add(i);
+    else state.openFeedback.delete(i);
+  }
+}, true);
 $('rail').addEventListener('click', event => {
-  const node = event.target.closest('.node');
-  if (node) selectRound(Number(node.dataset.round));
+  const node = event.target.closest('[data-group]'), fold = event.target.closest('[data-fold-group]');
+  if (node) selectRow(groupEnd(state.graph.groups.get(Number(node.dataset.group))));
+  if (fold) {
+    const id = Number(fold.dataset.foldGroup);
+    if (!state.collapsed.delete(id)) {
+      state.collapsed.add(id);
+      if (pathTo(state.cursor).some(i => state.graph.owners.get(i) === id)) state.cursor = groupEnd(state.graph.groups.get(id));
+    }
+    hideTip(); renderRail(); renderRound();
+    $('rail').querySelector(`[data-fold-group="${id}"]`)?.focus({preventScroll:true});
+  }
 });
-$('rail').addEventListener('keydown', roundNavigation);
+$('rail').addEventListener('keydown', event => {
+  const button = event.target.closest('[data-group]');
+  if (!button) return;
+  const id = Number(button.dataset.group), group = state.graph.groups.get(id), order = state.layout.order;
+  const pos = order.indexOf(id);
+  const next = {ArrowLeft:group.parent, ArrowRight:group.children[0], ArrowUp:order[pos-1],
+    ArrowDown:order[pos+1], Home:order[0], End:order.at(-1)}[event.key];
+  if (next == null) return;
+  event.preventDefault();
+  selectRow(groupEnd(state.graph.groups.get(next)), {focus:true});
+});
 for (const event of ['pointerover','focusin']) $('rail').addEventListener(event, e => {
-  const node = e.target.closest('.node');
+  const node = e.target.closest('[data-group]');
   if (node) showTip(node);
 });
 for (const event of ['pointerleave','focusout']) $('rail').addEventListener(event, hideTip);
 $('rail-scroll').addEventListener('scroll', hideTip, {passive:true});
+$('outline').addEventListener('click', event => {
+  const button = event.target.closest('button');
+  if (button?.dataset.jumpRow !== undefined) showRecord(Number(button.dataset.jumpRow), button.dataset.jumpPart);
+  if (button?.dataset.foldOutline !== undefined) {
+    const i = Number(button.dataset.foldOutline);
+    if (!state.outlineFold.delete(i)) state.outlineFold.add(i);
+    renderOutline();
+    $('outline').querySelector(`[data-fold-outline="${i}"]`)?.focus({preventScroll:true});
+  }
+});
+$('filters').addEventListener('change', event => {
+  const kind = event.target.dataset.kind;
+  if (!kind) return;
+  if (event.target.checked) state.filters.add(kind); else state.filters.delete(kind);
+  syncRawModes();
+  renderRound();
+});
+$('all-filters').onclick = () => { state.filters = new Set(Object.keys(FILTER_LABELS)); renderFilters(); syncRawModes(); renderRound(); };
+$('tools-mode').onchange = event => { state.tools = event.target.value; scheduleCheck(0); };
+$('check-list').onclick = event => {
+  const button = event.target.closest('button');
+  if (button?.dataset.diagnosticRow !== undefined) showRecord(Number(button.dataset.diagnosticRow));
+  if (button && 'retryCheck' in button.dataset) scheduleCheck(0);
+};
+$('removed-list').onclick = event => {
+  const button = event.target.closest('[data-restore-record]');
+  if (!button) return;
+  const i = Number(button.dataset.restoreRecord);
+  state.undo = null;
+  if (state.removed.has(i)) state.removed.delete(i);
+  else if (state.normalizedPrevious.has(i)) setDraft(i, state.normalizedPrevious.get(i));
+  else setDraft(i, state.lines[i]);
+  refreshAfterChange(i);
+};
+$('undo-removal').onclick = undoRemoval;
+$('select-turns').onclick = () => openRemoval('turns');
+$('clear-thinking').onclick = () => openRemoval('allThinking');
+$('delete-form').addEventListener('submit', applyRemoval);
+$('delete-items').addEventListener('change', updateRemovalCount);
+$('delete-select-all').onclick = () => { $('delete-items').querySelectorAll('input').forEach(box => { box.checked = true; }); updateRemovalCount(); };
+$('delete-select-none').onclick = () => { $('delete-items').querySelectorAll('input').forEach(box => { box.checked = false; }); updateRemovalCount(); };
+$('cancel-delete').onclick = () => $('delete-dialog').close();
 $('sessions').onclick = () => browse();
 $('desktop').onclick = () => browse('?desktop=1');
 $('back').onclick = () => browse(libraryQuery);
-$('first').onclick = () => { selectRound(1, true); $('rail-scroll').scrollLeft = 0; };
-$('last').onclick = () => selectRound(state.rounds.length - 1, true);
+$('first').onclick = () => {
+  const branch = browsedBranch();
+  const i = branch.find(row => state.graph.nodes.get(row).turn > 0) ?? [...state.graph.turns.keys()].find(turn => turn > 0);
+  if (i !== undefined) selectRow(groupEnd(state.graph.groups.get(state.graph.owners.get(i))), {focus:true});
+};
+$('last').onclick = () => { const i = browsedBranch().at(-1); if (i !== undefined) selectRow(i, {focus:true}); };
 $('jump-form').addEventListener('submit', event => {
   event.preventDefault();
-  selectRound(Number($('jump-round').value), true);
+  const turn = [...state.graph.turns.values()].find(item => item.number === Number($('jump-round').value));
+  if (turn) selectRow(groupEnd(state.graph.groups.get(state.graph.owners.get(turn.id))), {focus:true});
 });
 $('save').onclick = () => openSaveDialog();
-$('split').onclick = () => {
-  const number = Math.max(1, state.active);
-  for (const id of ['from','to']) { $(id).value = number; $(id).max = state.rounds.length - 1; }
-  $('split-error').textContent = '';
-  $('split-dialog').showModal();
-};
+$('split').onclick = openSplit;
+$('merge-dialog-form').addEventListener('submit', submitMerge);
+$('cancel-merge').onclick = () => { if (!merging) $('merge-dialog').close(); };
+$('merge-accept').onchange = updateMergeDialog;
+$('merge-dialog').addEventListener('cancel', event => { if (merging) event.preventDefault(); });
+$('merge-dialog').addEventListener('close', () => { mergeRequest++; mergePair = null; mergeReport = null; merging = false; });
 $('split-form').addEventListener('submit', split);
-$('cancel-split').onclick = () => $('split-dialog').close();
+$('from').onchange = $('to').onchange = inspectSplit;
+$('split-accept').onchange = allowSplit;
+$('cancel-split').onclick = () => { if (!splitting) $('split-dialog').close(); };
+$('split-dialog').addEventListener('cancel', event => { if (splitting) event.preventDefault(); });
+$('split-dialog').addEventListener('close', () => { splitId++; });
 $('dismiss-result').onclick = () => { $('result').hidden = true; };
 $('open-copy').onclick = () => openFile(lastExport);
 $('copy-command').onclick = async () => {
@@ -524,14 +754,12 @@ $('language').onchange = event => {
   notice();
   if (state) {
     hideTip();
-    const scroll = $('rail-scroll').scrollLeft;
-    renderRail();
-    state.nodes.get(state.active)?.setAttribute('aria-current', 'true');
-    $('rail-scroll').scrollLeft = scroll;
-    renderRound(true);
-    updateCounts();
+    renderFilters(); renderRail(); renderRound(); renderRemoved(); updateCounts(); renderChecks();
     if (!$('result').hidden) publish(lastExport);
   } else if (libraryData) renderLibrary(libraryData, true);
 };
+new ResizeObserver(entries => {
+  $('editor').style.setProperty('--mast-height', `${entries[0].target.offsetHeight}px`);
+}).observe(document.querySelector('.mast'));
 applyLanguage();
 browse('', false);

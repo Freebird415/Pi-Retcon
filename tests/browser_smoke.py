@@ -1,0 +1,522 @@
+"""Optional browser checks: python -m tests.browser_smoke [--screenshots DIR].
+
+Requires Playwright for Python and a local Google Chrome. Uses synthetic data only.
+"""
+import argparse
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
+
+from playwright.sync_api import expect, sync_playwright
+
+from pi_retcon import server
+
+
+def fixture(path):
+    rows = [{'type': 'session', 'version': 3, 'id': 'fixture', 'cwd': str(path.parent)}]
+    indices = {}
+
+    def add(name, parent, kind='message', **fields):
+        indices[name] = len(rows)
+        rows.append({'type': kind, 'id': name, 'parentId': parent, 'timestamp': '2026-06-01T12:00:00Z', **fields})
+
+    def user(name, parent, text):
+        add(name, parent, message={'role': 'user', 'content': text})
+
+    def answer(name, parent, blocks, *, provider='deepseek'):
+        add(name, parent, message={'role': 'assistant', 'content': blocks, 'provider': provider,
+                                   'api': 'openai-completions' if provider == 'deepseek' else 'openai-responses',
+                                   'model': 'deepseek-v4-flash' if provider == 'deepseek' else 'demo-responses'})
+
+    def words(text):
+        return {'type': 'text', 'text': text}
+
+    def thought(label):
+        return {'type': 'thinking', 'thinking': label, 'thinkingSignature': 'reasoning_content'}
+
+    add('system', None, message={'role': 'system', 'content': '', 'sections': {'preamble': 'Synthetic prompt'}})
+    add('model', 'system', 'model_change', provider='deepseek', modelId='deepseek-v4-flash')
+    add('level', 'model', 'thinking_level_change', thinkingLevel='high')
+    user('shared', 'level', 'Compare two synthetic branches of the same turn.')
+    answer('leftCall', 'shared', [thought('Synthetic left note'), {'type': 'toolCall', 'name': 'demo_call',
+           'id': 'mock-call', 'arguments': {'value': 9007199254740993}}])
+    add('leftResult', 'leftCall', message={'role': 'toolResult', 'toolName': 'demo_call', 'toolCallId': 'mock-call',
+                                           'content': [words('Fixture result')]})
+    answer('leftReply', 'leftResult', [words('The first branch uses a mock tool.')])
+    parent = 'leftReply'
+    for i in range(13):
+        name = f'extra{i}'
+        add(name, parent, 'custom_message', customType='demo', content=f'Synthetic auxiliary record {i}')
+        parent = name
+    user('leftNext', parent, 'Follow up on the left branch.')
+    answer('leftNextReply', 'leftNext', [words('Left branch follow-up.')])
+    add('switch', 'leftNextReply', 'model_change', provider='demo', modelId='synthetic-alternate')
+    answer('rightReply', 'shared', [thought('Synthetic right note'), words('The second branch keeps this turn as plain text.')])
+    user('rightNext', 'rightReply', 'Follow up on the right branch.')
+    answer('response', 'rightNext', [{'type': 'thinking', 'thinking': 'Display summary',
+           'thinkingSignature': '{"type":"reasoning","id":"rs_synthetic"}'}, words('Right branch follow-up.')], provider='openai')
+    path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+    return indices
+
+
+def exercise(page, url, path, rows, screenshots):
+    original = path.read_bytes()
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.goto(url)
+    expect(page.get_by_role('heading', name='Files', exact=True)).to_be_visible()
+    page.locator('#location').fill(str(path))
+    page.locator('#location').press('Enter')
+    expect(page.locator('#round h2')).to_have_text('Turn 1')
+    expect(page.locator('#check-summary')).to_contain_text('No known conflicts')
+    def group(name): return page.locator(f'[data-group="{rows[name]}"]')
+    def record(name): return page.locator(f'article[data-entry="{rows[name]}"]')
+    def left(): group('leftCall').click()
+    def right(): group('rightReply').click()
+    def checked(): expect(page.locator('#check-summary')).not_to_contain_text('Checking')
+
+    expect(group('shared')).to_have_count(1)
+    fork_button = page.locator(f'[data-fold-group="{rows["shared"]}"]')
+    fork_button.click()
+    expect(group('rightReply')).to_have_count(0)
+    fork_button.click()
+    positions = page.locator('.tree-slot').evaluate_all('nodes => nodes.map(n => n.getBoundingClientRect().toJSON())')
+    for i, one in enumerate(positions):
+        assert not any(one['left'] < two['right'] and two['left'] < one['right'] and
+                       one['top'] < two['bottom'] and two['top'] < one['bottom'] for two in positions[i+1:])
+
+    left()
+    expect(record('leftResult')).to_be_visible()
+    page.mouse.move(860, 806)
+    page.mouse.wheel(0, 700)
+    page.wait_for_function('() => scrollY > 100')
+    assert abs(page.locator('.mast').bounding_box()['y']) < 2
+    assert page.locator('.outline-area').bounding_box()['y'] >= page.locator('.mast').bounding_box()['height']
+    group('rightReply').click()
+    expect(record('rightReply')).to_be_visible()
+    expect(record('leftResult')).to_have_count(0)
+    # The outline shows alternate segments of the same logical turn.
+    expect(page.locator(f'#outline [data-jump-row="{rows["leftResult"]}"]')).to_have_count(1)
+    page.locator('[data-kind="result"]').uncheck()
+    expect(page.locator(f'#outline [data-jump-row="{rows["leftResult"]}"]')).to_have_count(0)
+    left()
+    expect(record('leftResult')).to_have_count(0)
+    page.locator('#all-filters').click()
+    expect(record('leftResult')).to_be_visible()
+    if screenshots:
+        page.screenshot(path=str(screenshots / 'branch-editor.png'))
+
+    # Each thought can be collapsed, removed in one draft, and restored via undo.
+    right()
+    thought = record('rightReply').get_by_text('Agent thinking', exact=True)
+    thought.click()
+    field = record('rightReply').get_by_role('textbox', name=f'Entry {rows["rightReply"]} · Agent thinking')
+    field.fill('Safe local edit in the no-tools scenario')
+    page.locator('#check-summary').click()
+    page.locator('#tools-mode').select_option('off')
+    checked()
+    expect(page.locator('#check-summary')).not_to_contain_text('Replay warnings')
+    record('rightReply').get_by_role('button', name='Delete this reasoning block').click()
+    page.get_by_role('button', name='Delete in draft').click()
+    expect(record('rightReply').get_by_text('Agent thinking', exact=True)).to_have_count(0)
+    page.locator('#undo-removal').click()
+    expect(field).to_have_value('Safe local edit in the no-tools scenario')
+
+    # A risky edit warns immediately; acknowledgement is required for export.
+    page.locator('#tools-mode').select_option('on')
+    checked()
+    expect(page.locator('#check-summary')).to_contain_text('Replay warnings')
+    warning = record('rightReply').locator('.row-checks')
+    expect(warning).to_be_visible()
+    warning.locator('summary').click()
+    expect(warning.locator('.finding-list')).to_be_visible()
+    warning.locator('summary').click()
+    expect(warning.locator('.finding-list')).to_be_hidden()
+    record('rightReply').get_by_role('button', name='Save to this point').click()
+    expect(page.locator('#save-accept-row')).to_be_visible()
+    expect(page.locator('#submit-save')).to_be_disabled()
+    page.locator('#save-accept').check()
+    page.locator('#submit-save').click()
+    expect(page.locator('#result-path')).to_contain_text('source_branch.jsonl')
+    branch = [json.loads(line) for line in path.with_stem('source_branch').read_bytes().splitlines()]
+    assert branch[-1]['id'] == 'rightReply' and all(row['id'] != 'leftCall' for row in branch)
+    expect(page.locator('#counts')).to_contain_text('Unsaved')
+
+    # Prompt edit, individual metadata deletion, large neighboring literal, and batch undo.
+    page.locator('[data-group="0"]').click()
+    record('system').get_by_text('preamble', exact=True).click()
+    record('system').get_by_role('textbox', name=f'Entry {rows["system"]} · preamble').fill('Revised synthetic prompt')
+    left()
+    record('leftCall').get_by_text('Tool calls', exact=True).click()
+    record('leftCall').get_by_role('textbox', name=f'Entry {rows["leftCall"]} · Tool calls').fill('renamed_demo')
+    group('leftNext').click()
+    record('switch').get_by_role('button', name='Delete record').click()
+    page.get_by_role('button', name='Delete in draft').click()
+    expect(record('switch')).to_have_count(0)
+    page.locator('#undo-removal').click()
+    expect(record('switch')).to_be_visible()
+    page.locator('#select-turns').click()
+    page.locator(f'#delete-items input[value="{rows["rightNext"]}"]').check()
+    page.get_by_role('button', name='Delete in draft').click()
+    expect(group('leftNext')).to_have_count(0)
+    expect(group('rightNext')).to_have_count(0)
+    page.locator('#undo-removal').click()
+    expect(group('leftNext')).to_be_visible()
+    expect(group('rightNext')).to_be_visible()
+
+    # Raw edits may be repaired after a structural error; safe changes survive language changes.
+    group('rightNext').click()
+    record('response').get_by_role('button', name='Edit JSON').click()
+    raw = record('response').get_by_role('textbox', name=f'Full JSON for entry {rows["response"]}')
+    raw.fill('{ malformed')
+    checked()
+    expect(page.locator('#check-summary')).to_contain_text('Structural errors')
+    page.locator('#save').click()
+    expect(page.locator('#save-checks')).to_contain_text('Structural errors')
+    expect(page.locator('#submit-save')).to_be_disabled()
+    page.locator('#cancel-save').click()
+    record('response').get_by_role('button', name='Revert').click()
+    page.locator('#language').select_option('zh')
+    expect(page.locator('#round h2')).to_contain_text('轮')
+    page.locator('#language').select_option('en')
+    # Editing a tool name with an old result creates an acknowledged warning, but
+    # the content and adjacent large integer are preserved in the exported copy.
+    page.locator('#save').click()
+    expect(page.locator('#save-accept-row')).to_be_visible()
+    page.locator('#save-accept').check()
+    page.locator('#submit-save').click()
+    expect(page.locator('#result-path')).to_contain_text('source_edited.jsonl')
+    exported = {row['id']:row for row in map(json.loads, path.with_stem('source_edited').read_bytes().splitlines())}
+    assert exported['system']['message']['sections']['preamble'] == 'Revised synthetic prompt'
+    assert exported['leftCall']['message']['content'][1]['arguments']['value'] == 9007199254740993
+    assert path.read_bytes() == original
+    page.locator('#clear-thinking').click()
+    page.get_by_role('button', name='Delete in draft').click()
+    right()
+    expect(record('rightReply').get_by_text('Agent thinking', exact=True)).to_have_count(0)
+    page.locator('#undo-removal').click()
+    expect(record('rightReply').get_by_text('Agent thinking', exact=True)).to_be_visible()
+    clipped = page.locator('.node-label').evaluate_all(
+        'elements => elements.filter(el => el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1).map(el => el.textContent)')
+    assert not clipped, clipped
+    page.set_viewport_size({'width':390,'height':820})
+    assert page.evaluate('() => document.documentElement.scrollWidth === innerWidth')
+    if screenshots:
+        page.screenshot(path=str(screenshots / 'branch-editor-mobile.png'))
+    assert not errors, errors
+
+
+
+def tiny_session(path, rows, workspace):
+    header = {'type': 'session', 'version': 3, 'id': 'fixture', 'cwd': str(workspace)}
+    path.write_text(''.join(json.dumps(row) + '\n' for row in (header, *rows)), encoding='utf-8')
+    return path
+
+
+def assistant_row(name, parent, blocks, provider='demo', api='openai-completions', model='demo-model'):
+    return {'type': 'message', 'id': name, 'parentId': parent, 'timestamp': '2026-06-01T12:00:00Z',
+            'message': {'role': 'assistant', 'content': blocks, 'provider': provider, 'api': api, 'model': model}}
+
+
+def user_row(name, parent, text):
+    return {'type': 'message', 'id': name, 'parentId': parent, 'timestamp': '2026-06-01T12:00:00Z',
+            'message': {'role': 'user', 'content': text}}
+
+
+def edge_cases(browser, url, folder):
+    workspace = folder / 'workspace'
+    workspace.mkdir()
+    turn_file = tiny_session(folder / 'turn_edit.jsonl', [
+        user_row('u1', None, 'first prompt'),
+        assistant_row('a1', 'u1', [{'type': 'text', 'text': 'answer one'}]),
+        user_row('u2', 'a1', 'second prompt'),
+        assistant_row('a2', 'u2', [{'type': 'text', 'text': 'answer two'}]),
+    ], workspace)
+    reasoning_file = tiny_session(folder / 'reasoning.jsonl', [
+        user_row('u', None, 'reason about this'),
+        assistant_row('r', 'u', [{'type': 'thinking', 'thinking': 'only thought'}],
+                      provider='deepseek', model='deepseek-v4-flash'),
+    ], workspace)
+    mixed_file = tiny_session(folder / 'mixed.jsonl', [
+        user_row('u', None, 'mixed blocks'),
+        assistant_row('m', 'u', [{'type': 'thinking', 'thinking': 'secret thought'},
+                                 {'type': 'text', 'text': 'visible reply'}]),
+    ], workspace)
+    warn_file = tiny_session(folder / 'warn.jsonl', [
+        user_row('u', None, 'signed history'),
+        assistant_row('w', 'u', [{'type': 'thinking', 'thinking': 'original signed text',
+                                  'thinkingSignature': 'synthetic-signature'},
+                                 {'type': 'text', 'text': 'reply'}],
+                      provider='anthropic', api='anthropic-messages', model='claude-synthetic'),
+    ], workspace)
+    save_file = tiny_session(folder / 'ws_source.jsonl', [user_row('u', None, 'workspace test')], workspace)
+    branch_file = tiny_session(folder / 'branches.jsonl', [
+        user_row('shared', None, 'shared turn'),
+        user_row('left', 'shared', 'left branch'),
+        user_row('right', 'shared', 'right branch'),
+    ], workspace)
+    merge_a = tiny_session(folder / 'merge_a.jsonl', [
+        user_row('u', None, 'first session'),
+        assistant_row('a', 'u', [{'type': 'toolCall', 'name': 'demo', 'id': 'repeated-call', 'arguments': {}}]),
+        {'type': 'message', 'id': 'r', 'parentId': 'a', 'message': {
+            'role': 'toolResult', 'toolCallId': 'repeated-call', 'toolName': 'demo',
+            'content': [{'type': 'text', 'text': 'ok'}]}},
+    ], workspace)
+    merge_b = tiny_session(folder / 'merge_b.jsonl', [
+        user_row('u', None, 'second session'),
+        assistant_row('a', 'u', [{'type': 'toolCall', 'name': 'demo', 'id': 'repeated-call', 'arguments': {}}]),
+        {'type': 'message', 'id': 'r', 'parentId': 'a', 'message': {
+            'role': 'toolResult', 'toolCallId': 'repeated-call', 'toolName': 'demo',
+            'content': [{'type': 'text', 'text': 'ok'}]}},
+    ], workspace)
+
+    def fresh(path, locale='en-US'):
+        page = browser.new_page(locale=locale, viewport={'width': 1280, 'height': 900}, reduced_motion='reduce')
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.goto(url)
+        page.locator('#location').fill(str(path))
+        page.locator('#location').press('Enter')
+        expect(page.locator('#round h2')).to_be_visible()
+        return page, errors
+
+    def check_errors(page, errors):
+        page.close()
+        assert not errors, errors
+
+    # Previous/Next and Split keep the branch the user selected, even at a shared ancestor.
+    page, errors = fresh(branch_file)
+    page.locator('[data-group="2"]').click()
+    expect(page.locator('#round h2')).to_have_text('Turn 2')
+    page.locator('#prev-round').click()
+    expect(page.locator('#round h2')).to_have_text('Turn 1')
+    page.locator('#next-round').click()
+    expect(page.locator('#round h2')).to_have_text('Turn 2')
+    page.locator('#prev-round').click()
+    page.locator('#split').click()
+    expect(page.locator('#split-dialog')).to_be_visible()
+    options = page.locator('#from option').all_text_contents()
+    assert len(options) == 2 and 'Turn 3' not in ' '.join(options), options
+    page.locator('#cancel-split').click()
+    check_errors(page, errors)
+
+    # A raw parent edit must re-render the body before turn actions are used.
+    page, errors = fresh(turn_file)
+    page.locator('[data-group="3"]').click()
+    expect(page.locator('#round h2')).to_have_text('Turn 2')
+    page.locator('article[data-entry="4"]').get_by_role('button', name='Edit JSON').click()
+    raw_box = page.locator('article[data-entry="4"] textarea[data-raw]')
+    edited = json.loads(raw_box.input_value())
+    edited['parentId'] = 'u1'
+    raw_box.fill(json.dumps(edited))
+    expect(page.locator('#round h2')).to_have_text('Turn 1')
+    expect(page.locator('article[data-entry="4"]')).to_be_visible()
+    assert page.evaluate('() => document.activeElement?.matches("textarea[data-raw]")')
+    page.locator('#delete-current-turn').click()
+    expect(page.locator('#delete-count')).to_contain_text('3')
+    page.locator('#cancel-delete').click()
+    check_errors(page, errors)
+
+    # Restoring an auto-normalized reasoning-only row must keep its prior draft.
+    page, errors = fresh(reasoning_file)
+    page.locator('#check-summary').click()
+    page.locator('#tools-mode').select_option('off')
+    expect(page.locator('#check-summary')).not_to_contain_text('Checking')
+    record = page.locator('article[data-entry="2"]')
+    record.get_by_role('button', name='Edit JSON').click()
+    raw_box = record.locator('textarea[data-raw]')
+    edited = json.loads(raw_box.input_value())
+    edited['meta'] = 'keep'
+    raw_box.fill(json.dumps(edited))
+    record.get_by_role('button', name='Back to fields').click()
+    record.get_by_text('Agent thinking', exact=True).click()
+    record.get_by_role('button', name='Delete this reasoning block').click()
+    page.get_by_role('button', name='Delete in draft').click()
+    expect(page.locator('article[data-entry="2"]')).to_have_count(0)
+    expect(page.locator('#removed-panel')).to_be_visible()
+    page.locator('#removed-list button[data-restore-record="2"]').click()
+    expect(record).to_be_visible()
+    record.get_by_role('button', name='Edit JSON').click()
+    restored = record.locator('textarea[data-raw]').input_value()
+    assert json.loads(restored)['meta'] == 'keep' and 'only thought' in restored
+    check_errors(page, errors)
+
+    # A mixed raw record returns to filtered fields when a category is hidden.
+    page, errors = fresh(mixed_file)
+    record = page.locator('article[data-entry="2"]')
+    record.get_by_role('button', name='Edit JSON').click()
+    expect(record.locator('textarea[data-raw]')).to_be_visible()
+    page.locator('#filters input[data-kind="thinking"]').uncheck()
+    expect(record.locator('textarea[data-raw]')).to_have_count(0)
+    expect(record.get_by_text('visible reply', exact=True)).to_be_visible()
+    assert 'secret thought' not in record.inner_text()
+    expect(page.locator('#outline')).not_to_contain_text('Agent thinking')
+    page.locator('#filters input[data-kind="thinking"]').check()
+    record.get_by_text('Agent thinking', exact=True).click()
+    expect(record.get_by_text('secret thought', exact=True)).to_be_visible()
+    check_errors(page, errors)
+
+    # While a new preflight is pending, previous warnings must disappear.
+    page, errors = fresh(warn_file)
+    record = page.locator('article[data-entry="2"]')
+    record.get_by_text('Agent thinking', exact=True).click()
+    box = record.get_by_role('textbox', name='Entry 2 · Agent thinking')
+    box.fill('locally changed thinking')
+    expect(page.locator('#check-summary')).to_contain_text('Replay warnings')
+    expect(page.locator('[data-row-checks="2"] details')).to_be_visible()
+    page.evaluate('''() => {
+      const original = window.fetch;
+      window._holdInspect = false;
+      window._releaseInspect = null;
+      window.fetch = (input, init) => {
+        if (String(input).endsWith('/api/inspect') && window._holdInspect) {
+          window._holdInspect = false;
+          return new Promise(resolve => {
+            window._releaseInspect = () => original(input, init).then(resolve);
+          });
+        }
+        return original(input, init);
+      };
+      window._holdInspect = true;
+    }''')
+    record.get_by_role('button', name='Revert').click()
+    page.wait_for_function('() => typeof window._releaseInspect === "function"')
+    expect(page.locator('#check-summary')).to_contain_text('Checking')
+    expect(page.locator('[data-row-checks="2"] details')).to_have_count(0)
+    expect(page.locator('#resume-settings')).to_have_text('')
+    page.evaluate('() => window._releaseInspect()')
+    expect(page.locator('#check-summary')).not_to_contain_text('Replay warnings')
+    expect(page.locator('#check-summary')).not_to_contain_text('Checking')
+    expect(page.locator('[data-row-checks="2"] details')).to_have_count(0)
+    check_errors(page, errors)
+
+    # A slow file switch must not discard an edit made after the first leave prompt.
+    page, errors = fresh(turn_file)
+    box = page.locator('article[data-entry="1"]').get_by_role('textbox', name='Entry 1 · Text')
+    box.fill('first unsaved edit')
+    page.evaluate('''(target) => {
+      window._confirmCalls = 0;
+      window._confirmAnswer = true;
+      window.confirm = () => { window._confirmCalls++; return window._confirmAnswer; };
+      const original = window.fetch;
+      window._releaseLoad = null;
+      window.fetch = (input, init) => {
+        if (String(input).includes(encodeURIComponent(target)) && !window._releaseLoad) {
+          return new Promise(resolve => { window._releaseLoad = () => original(input, init).then(resolve); });
+        }
+        return original(input, init);
+      };
+      window._opening = openFile(target, true);
+    }''', str(merge_a))
+    page.wait_for_function('() => typeof window._releaseLoad === "function"')
+    box.fill('edit while another file is loading')
+    page.evaluate('() => { window._confirmAnswer = false; window._releaseLoad(); }')
+    page.evaluate('() => window._opening')
+    expect(page.locator('#file-name')).to_have_text(turn_file.name)
+    expect(page.locator('article[data-entry="1"]').get_by_role('textbox', name='Entry 1 · Text')).to_have_value('edit while another file is loading')
+    assert page.evaluate('() => window._confirmCalls') == 2
+    check_errors(page, errors)
+
+    # Opening Save As cancels a pending switch and binds the dialog to the visible session.
+    page, errors = fresh(turn_file)
+    page.evaluate('''(target) => {
+      const original = window.fetch;
+      window._releaseLoad = null;
+      window.fetch = (input, init) => {
+        if (String(input).includes(encodeURIComponent(target)) && !window._releaseLoad) {
+          return new Promise(resolve => { window._releaseLoad = () => original(input, init).then(resolve); });
+        }
+        return original(input, init);
+      };
+      window._opening = openFile(target, true);
+    }''', str(merge_a))
+    page.wait_for_function('() => typeof window._releaseLoad === "function"')
+    page.locator('#save').click()
+    expect(page.locator('#save-dialog')).to_be_visible()
+    page.evaluate('() => window._releaseLoad()')
+    page.evaluate('() => window._opening')
+    expect(page.locator('#save-dialog')).to_be_visible()
+    expect(page.locator('#file-name')).to_have_text(turn_file.name)
+    expect(page.locator('#submit-save')).to_be_enabled()
+    page.locator('#cancel-save').click()
+    expect(page.locator('#save-dialog')).to_be_hidden()
+    check_errors(page, errors)
+
+    # A header workspace edit is shown as overridden and the draft remains unsaved.
+    page, errors = fresh(save_file)
+    page.locator('[data-group="0"]').click()
+    record = page.locator('article[data-entry="0"]')
+    record.get_by_role('button', name='Edit JSON').click()
+    header = json.loads(record.locator('textarea[data-raw]').input_value())
+    assert record.get_by_text('Save as settings control the workspace', exact=False).count() == 0  # raw mode currently open
+    header['cwd'] = str(folder / 'different-workspace')
+    record.locator('textarea[data-raw]').fill(json.dumps(header))
+    page.locator('#save').click()
+    expect(page.locator('#save-workspace')).to_contain_text('still count as unsaved')
+    expect(page.locator('#submit-save')).to_be_enabled()
+    page.locator('#submit-save').click()
+    expect(page.locator('#result-path')).to_contain_text('ws_source_edited.jsonl')
+    expect(page.locator('#editor-notice')).to_contain_text('overrode')
+    expect(page.locator('#counts')).to_contain_text('Unsaved')
+    exported = json.loads(save_file.with_stem('ws_source_edited').read_text(encoding='utf-8').splitlines()[0])
+    assert exported['cwd'] == str(workspace)
+    check_errors(page, errors)
+
+    # Merge preview exposes newly introduced warnings in a collapsible details view.
+    page = browser.new_page(locale='en-US', viewport={'width': 1280, 'height': 900}, reduced_motion='reduce')
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.goto(url)
+    page.locator('#location').fill(str(folder))
+    page.locator('#location').press('Enter')
+    expect(page.get_by_role('heading', name='Files', exact=True)).to_be_visible()
+    page.locator('details', has_text='Merge two sessions').locator('summary').click()
+    page.locator('#merge-a').select_option(str(merge_a))
+    page.locator('#merge-b').select_option(str(merge_b))
+    page.locator('#merge-form button').click()
+    expect(page.locator('#merge-dialog')).to_be_visible()
+    expect(page.locator('#merge-checks')).to_contain_text('Replay warnings')
+    expect(page.locator('#merge-accept-row')).to_be_visible()
+    expect(page.locator('#export-merge')).to_be_disabled()
+    page.locator('#merge-checks summary').click()
+    expect(page.locator('#merge-checks .finding-list')).to_contain_text('reused')
+    page.locator('#merge-accept').check()
+    expect(page.locator('#export-merge')).to_be_enabled()
+    page.locator('#cancel-merge').click()
+    check_errors(page, errors)
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--screenshots', type=Path)
+    args = parser.parse_args()
+    if args.screenshots:
+        args.screenshots.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory() as temp:
+        root = Path(temp).resolve()
+        path = root / 'source.jsonl'
+        rows = fixture(path)
+        server.ROOT = root
+        desktop = root / 'desktop'
+        desktop.mkdir()
+        previous_desktop = server.desktop_dir
+        server.desktop_dir = lambda: desktop
+        with server.bind_server(0) as http, sync_playwright() as playwright:
+            thread = Thread(target=http.serve_forever, daemon=True)
+            thread.start()
+            try:
+                browser = playwright.chromium.launch(channel='chrome', headless=True)
+                url = f'http://127.0.0.1:{http.server_port}/'
+                page = browser.new_page(locale='en-US', viewport={'width':1920,'height':1080}, reduced_motion='reduce')
+                exercise(page, url, path, rows, args.screenshots)
+                page.close()
+                edge_cases(browser, url, root)
+                browser.close()
+            finally:
+                http.shutdown()
+                thread.join()
+    print('Browser OK: branch navigation and layout, synchronized filters, edit/remove/undo, collapsible checks, and confirmed exports.')
+
+
+if __name__ == '__main__':
+    main()

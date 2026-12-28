@@ -28,16 +28,6 @@
   .mast .wrap{position:relative;padding-top:.7rem} .heading{display:flex;align-items:center;gap:.5rem;justify-content:space-between;flex-wrap:wrap}
   .file-caption{flex:1;min-width:8rem} .file-caption h2{font-size:1rem}
   .timeline-tools{justify-content:space-between;margin-top:.5rem;font-size:.8rem} .timeline-tools .lineup{gap:.3rem} .timeline-tools button,.timeline-tools input{padding:.2rem .55rem;min-height:30px} #jump-round{width:4.2rem}
-  .rail-scroll{overflow-x:auto;overflow-y:hidden;scrollbar-color:#565f69 var(--base);scrollbar-width:thin}
-  .rail{position:relative;display:flex;width:max-content;min-width:100%;height:78px;padding-inline:8px;align-items:stretch}
-  .rail::before{content:'';position:absolute;left:0;right:0;top:38px;height:2px;background:#626b76}
-  .node{position:relative;flex:0 0 var(--span,68px);min-width:0;border:0;background:transparent;padding:0;color:var(--grey);border-radius:0}
-  .node::before{content:'';position:absolute;top:34px;left:calc(50% - 5px);height:10px;width:10px;background:currentColor;border:2px solid var(--base);border-radius:50%;z-index:1}
-  .node::after{content:'';position:absolute;top:30px;left:50%;height:8px;width:1px;background:currentColor}
-  .node:nth-child(even)::after{top:40px} .node-label{position:absolute;left:50%;top:6px;transform:translateX(-50%);white-space:nowrap;font:12px/22px var(--mono);padding:0 5px;border-radius:4px}
-  .node:nth-child(even) .node-label{top:49px} .node:hover .node-label,.node:focus-visible .node-label{background:var(--line)}
-  .node[aria-current=true] .node-label{outline:1px solid var(--accent);color:var(--ink)} .node.changed{color:var(--green)} .node.changed .node-label{color:var(--green)}
-  .node.changed::before{height:12px;width:12px;left:calc(50% - 6px);top:33px}
   .tooltip{position:absolute;top:100%;z-index:5;max-width:min(280px,85vw);padding:.5rem .75rem;border:1px solid var(--line);border-radius:6px;background:var(--panel);pointer-events:none;font-size:.84rem;overflow-wrap:anywhere;transform:translateX(-50%);box-shadow:0 4px 16px #0005}
   #result{justify-content:space-between;font-size:.83rem;color:var(--green);padding:.25rem 0 .5rem;overflow-wrap:anywhere}
   .round{padding-block:1.35rem 3rem} .round-head{justify-content:space-between;margin-bottom:1rem} .round-head p{font-size:.82rem}
@@ -71,7 +61,10 @@
   }
   @media(max-width:550px){.file{grid-template-columns:1.4rem minmax(0,1fr)} .file>small{display:none} .round{padding-top:1rem} .heading button{font-size:.82rem} .timeline-tools{gap:.2rem} #tip-shortcut{display:none}}
 </style>
+<link rel="stylesheet" href="/editor.css">
 <script src="/i18n.js" defer></script>
+<script src="/session-tree.js" defer></script>
+<script src="/editor-view.js" defer></script>
 <script src="/app.js" defer></script>
 <script src="/save-dialog.js" defer></script>
 </head>
@@ -96,25 +89,77 @@
         <div class="lineup"><strong data-i18n="会话时间轴">会话时间轴</strong><small id="counts" aria-live="polite"></small></div>
         <div class="lineup"><small id="tip-shortcut" data-i18n="悬停预览 · 点击跳转">悬停预览 · 点击跳转</small><button id="first" data-i18n="首轮">首轮</button><form id="jump-form" class="lineup"><input id="jump-round" type="number" min="1" data-i18n-placeholder="轮号" data-i18n-label="跳转到轮号" required><button data-i18n="跳转">跳转</button></form><button id="last" data-i18n="末轮">末轮</button></div>
       </div>
-      <div class="rail-scroll" id="rail-scroll"><nav class="rail" id="rail" data-i18n-label="会话轮次"></nav></div>
+      <div class="rail-scroll" id="rail-scroll"><nav class="rail" id="rail" data-i18n-label="会话分支和轮次"></nav></div>
+      <p id="branch-status" class="branch-status dim"></p>
       <div id="node-tip" class="tooltip" aria-hidden="true" hidden></div>
       <div id="editor-notice" class="error" role="alert"></div>
       <div id="result" class="lineup" hidden><span id="result-path" role="status"></span><div class="lineup"><button id="open-copy" class="quiet" data-i18n="打开副本">打开副本</button><button id="copy-command" class="quiet" data-i18n="复制 Pi 打开命令">复制 Pi 打开命令</button><button id="dismiss-result" class="quiet" data-i18n-label="关闭保存提示">×</button></div></div>
     </div></div>
-    <div id="round" class="wrap round"></div>
+    <div class="wrap editor-layout">
+      <div class="work-area">
+        <div class="editor-tools">
+          <div class="lineup">
+            <button id="select-turns" data-i18n="多选删除轮次">多选删除轮次</button>
+            <button id="clear-thinking" data-i18n="删除全会话思考">删除全会话思考</button>
+            <button id="undo-removal" hidden data-i18n="撤销删除">撤销删除</button>
+          </div>
+          <details id="filter-panel" open>
+            <summary data-i18n="内容筛选">内容筛选</summary>
+            <fieldset class="filter-options"><legend class="sr-only" data-i18n="显示内容类别">显示内容类别</legend><div id="filters"></div><button type="button" class="quiet" id="all-filters" data-i18n="显示全部">显示全部</button></fieldset>
+          </details>
+          <details id="checks" class="checks">
+            <summary id="check-summary" aria-live="polite"></summary>
+            <div class="check-body"><label><span data-i18n="续聊时发送工具定义">续聊时发送工具定义</span> <select id="tools-mode">
+              <option value="unknown" data-i18n="未知（默认）">未知（默认）</option>
+              <option value="on" data-i18n="会发送">会发送</option>
+              <option value="off" data-i18n="确认不发送">确认不发送</option>
+            </select></label>
+            <small class="dim" data-i18n="此项只影响预检，不会改 Pi 的工具设置。">此项只影响预检，不会改 Pi 的工具设置。</small>
+            <p id="resume-settings" class="dim"></p><div id="check-list"></div></div>
+          </details>
+          <details id="removed-panel" hidden><summary id="removed-summary"></summary><ul id="removed-list" class="removed-list"></ul></details>
+        </div>
+        <section id="round" class="round"></section>
+      </div>
+      <aside class="outline-area"><details id="outline-panel" open>
+        <summary><strong data-i18n="本轮元素树">本轮元素树</strong></summary>
+        <nav id="outline" data-i18n-label="本轮元素树"></nav>
+      </details></aside>
+    </div>
   </section>
 </main>
-<dialog id="split-dialog">
+<dialog id="split-dialog" aria-labelledby="split-title">
   <form id="split-form">
-    <h2 data-i18n="拆分轮次">拆分轮次</h2><p class="dim" data-i18n="导出的新文件含当前编辑，原文件不变。">导出的新文件含当前编辑，原文件不变。</p>
-    <div class="lineup"><label><span data-i18n="起始轮">起始轮</span> <input type="number" id="from" required min="1"></label><label><span data-i18n="结束轮">结束轮</span> <input type="number" id="to" required min="1"></label></div>
+    <h2 id="split-title" data-i18n="拆分轮次">拆分轮次</h2><p class="dim" data-i18n="只导出浏览路径中的范围；不自动补齐所选范围之外的上下文。">只导出浏览路径中的范围；不自动补齐所选范围之外的上下文。</p>
+    <div class="lineup"><label><span data-i18n="起始轮">起始轮</span> <select id="from" required></select></label><label><span data-i18n="结束轮">结束轮</span> <select id="to" required></select></label></div>
+    <div id="split-checks" class="checks"></div>
+    <label id="split-accept-row" class="accept-risk" hidden><input type="checkbox" id="split-accept"><span data-i18n="我已阅读续聊警告，仍保存副本。">我已阅读续聊警告，仍保存副本。</span></label>
     <p id="split-error" class="error" role="alert"></p>
     <div class="lineup"><button type="button" id="cancel-split" data-i18n="取消">取消</button><button class="primary" id="export-split" data-i18n="导出到桌面">导出到桌面</button></div>
   </form>
 </dialog>
+<dialog id="merge-dialog" aria-labelledby="merge-title">
+  <form id="merge-dialog-form">
+    <h2 id="merge-title" data-i18n="合并两个会话"></h2>
+    <p class="dim" data-i18n="合并会生成桌面副本，不会补齐缺失的工具状态。"></p>
+    <p id="merge-files" class="mono"></p>
+    <div id="merge-checks" class="checks"></div>
+    <label id="merge-accept-row" class="accept-risk" hidden><input type="checkbox" id="merge-accept"><span data-i18n="我已阅读续聊警告，仍导出合并副本。">我已阅读续聊警告，仍导出合并副本。</span></label>
+    <p id="merge-error" class="error" role="alert"></p>
+    <div class="lineup"><button type="button" id="cancel-merge" data-i18n="取消">取消</button><button class="primary" id="export-merge" data-i18n="合并到桌面">合并到桌面</button></div>
+  </form>
+</dialog>
+<dialog id="delete-dialog" aria-labelledby="delete-title">
+  <form id="delete-form">
+    <h2 id="delete-title"></h2><p id="delete-help" class="dim"></p>
+    <fieldset id="delete-turns" hidden><legend class="sr-only" data-i18n="选择要删除的轮次">选择要删除的轮次</legend><div class="lineup"><button type="button" id="delete-select-all" data-i18n="全选">全选</button><button type="button" id="delete-select-none" data-i18n="清空选择">清空选择</button></div><div id="delete-items"></div></fieldset>
+    <p id="delete-count" role="status"></p>
+    <div class="dialog-actions"><button type="button" id="cancel-delete" data-i18n="取消">取消</button><button class="danger" id="apply-delete" data-i18n="在草稿中删除">在草稿中删除</button></div>
+  </form>
+</dialog>
 <dialog id="save-dialog" aria-labelledby="save-title">
   <form id="save-form" novalidate>
-    <h2 id="save-title" data-i18n="另存为">另存为</h2>
+    <h2 id="save-title" data-i18n="另存为">另存为</h2><p id="save-branch" class="dim" hidden></p>
     <div class="save-modes" role="group" data-i18n-label="另存为">
       <label class="mode"><input type="radio" name="save-mode" id="mode-quick" value="quick" checked autofocus><strong data-i18n="并列保存">并列保存</strong><small data-i18n="沿用原工作区，保存到原文件旁边。"></small></label>
       <label class="mode"><input type="radio" name="save-mode" id="mode-custom" value="custom"><strong data-i18n="自定义另存为">自定义另存为</strong><small data-i18n="选定工作区后，再选择位置和文件名。"></small></label>
@@ -141,7 +186,10 @@
     </fieldset>
     <div class="save-preview" id="save-preview"><p class="dim" data-i18n="目标预览">目标预览</p><output class="mono" id="save-path"></output><small id="save-workspace"></small></div>
     <p id="save-warning" class="warn" data-i18n="不在该工作区的 Pi 默认会话目录时，pi -r / pi -c 不会自动找到它；可用 pi --session 按路径打开。"></p>
-    <small class="dim" data-i18n="重名会自动编号，不覆盖原文件。"></small><p id="save-error" class="error" role="alert"></p>
+    <small class="dim" data-i18n="重名会自动编号，不覆盖原文件。"></small>
+    <div id="save-checks" class="checks"></div>
+    <label id="save-accept-row" class="accept-risk" hidden><input type="checkbox" id="save-accept"><span data-i18n="我已阅读续聊警告，仍保存副本。">我已阅读续聊警告，仍保存副本。</span></label>
+    <p id="save-error" class="error" role="alert"></p>
     <div class="dialog-actions"><button type="button" id="cancel-save" data-i18n="取消">取消</button><button class="primary" id="submit-save" data-i18n="保存副本">保存副本</button></div>
   </form>
 </dialog>

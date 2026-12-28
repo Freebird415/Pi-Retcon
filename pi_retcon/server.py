@@ -11,24 +11,25 @@ import uuid
 import webbrowser
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from . import session_draft as drafts
+from .json_line import rewrite_object
+from .replay_checks import joined_tool_findings, replay_findings_for_draft
+from .session_draft import EditorError, dump_entry
+
+MAX_BYTES = 64 * 1024 * 1024
 ROOT = Path(os.environ.get('PI_CODING_AGENT_DIR') or Path.home() / '.pi' / 'agent').expanduser().absolute() / 'sessions'
 if hasattr(sys, '_MEIPASS'):
     WEB_ROOT = Path(sys._MEIPASS) / 'web'
 else:
     WEB_ROOT = Path(__file__).resolve().parent / 'web'
-ASSETS = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'),
-          '/i18n.js': ('i18n.js', 'text/javascript'), '/save-dialog.js': ('save-dialog.js', 'text/javascript')}
-REFS = {'compaction': 'firstKeptEntryId', 'context_edit': 'targetId',
-        'label': 'targetId', 'branch_summary': 'fromId'}
-
-
-class EditorError(ValueError):
-    def __init__(self, zh, en):
-        super().__init__(zh)
-        self.en = en
+ASSETS = {'/': ('index.html', 'text/html'), '/editor.css': ('editor.css', 'text/css'),
+          **{f'/{name}.js': (f'{name}.js', 'text/javascript') for name in
+             ('app', 'i18n', 'save-dialog', 'session-tree', 'editor-view')}}
+REFS = drafts.REFS
 
 
 def desktop_dir():
@@ -53,89 +54,58 @@ def session_path(path):
 def load_source(path):
     with session_path(path).open('rb') as f:
         before = os.fstat(f.fileno())
-        lines = f.readlines()
+        # readlines(size) may return one line larger than size; cap the total read.
+        raw = f.read(MAX_BYTES + 1) if before.st_size <= MAX_BYTES else None
         after = os.fstat(f.fileno())
+    if raw is None or len(raw) > MAX_BYTES:
+        raise EditorError('会话文件超过 64 MiB；请先在 Pi 拆分或打开较小的副本。',
+                          'This session exceeds 64 MiB. Split it in Pi or open a smaller copy.')
     def revision(stat):
-        return f'{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}'
+        return f'{stat.st_dev}:{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}:{stat.st_ctime_ns}'
     if revision(before) != revision(after):
         raise EditorError('会话文件已变化，请重新打开。', 'This session changed on disk. Open it again.')
-    return revision(after), lines
+    # Split only at JSONL newline boundaries, not bare CR bytes in a bad record.
+    return revision(after), BytesIO(raw).readlines()
 
 
-def parse_line(line):
-    def invalid_constant(value):
-        raise ValueError(f'Invalid JSON value: {value}')
-    return json.loads(line, parse_constant=invalid_constant)
-
-
-def dump_entry(entry):
-    return json.dumps(entry, ensure_ascii=True, allow_nan=False, separators=(',', ':'))
-
-
-def rewrite_line(original, entry):
-    suffix = b'\r\n' if original.endswith(b'\r\n') else b'\n' if original.endswith(b'\n') else b''
-    bom = b'\xef\xbb\xbf' if original.startswith(b'\xef\xbb\xbf') else b''
-    return bom + dump_entry(entry).encode('ascii') + suffix
-
-
-def prepare_source(path, revision=None, changes=None, *, keep_workspace=False):
+def prepare_source(path, revision=None, changes=None, *, removed=(), leaf=None, span=None, tools='unknown'):
+    if tools not in ('unknown', 'on', 'off'):
+        raise EditorError('无效的工具配置。', 'Invalid next-request tools setting.')
     current, lines = load_source(path)
     if revision is not None and revision != current:
         raise EditorError('原会话文件已变化，请重新打开后再导出。', 'The source session changed on disk. Open it again before exporting.')
-    if changes is None:
-        changes = {}
-    if not isinstance(changes, dict):
-        raise EditorError('无效的编辑数据。', 'Invalid edit data.')
-    slots = [i for i, line in enumerate(lines) if line.strip()]
-    drafts = [lines[i].decode('utf-8-sig') for i in slots]
-    for key, raw in changes.items():
-        if not re.fullmatch(r'0|[1-9][0-9]*', key) or int(key) >= len(drafts) or not isinstance(raw, str):
-            raise EditorError('无效的编辑条目。', 'Invalid edit entry.')
-        drafts[int(key)] = raw
-    entries = []
-    for i, raw in enumerate(drafts):
-        try:
-            entry = parse_line(raw)
-        except ValueError as exc:
-            raise EditorError(f'条目 #{i} 的 JSON 无效：{exc}', f'Invalid JSON in entry #{i}: {exc}') from exc
-        if not isinstance(entry, dict) or not isinstance(entry.get('type'), str):
-            raise EditorError(f'条目 #{i} 必须是包含 type 的 JSON 对象。', f'Entry #{i} must be a JSON object with a type.')
-        entries.append(entry)
-    validate_tree(entries)
-    if keep_workspace and '0' in changes:
-        src = parse_line(lines[slots[0]].decode('utf-8-sig'))
-        entries[0].pop('cwd', None)
-        if isinstance(src, dict) and 'cwd' in src:
-            entries[0]['cwd'] = src['cwd']
-    for key in changes:
-        i = int(key)
-        slot = slots[i]
-        old = lines[slot]
-        if drafts[i] == old.decode('utf-8-sig').rstrip('\r\n'):
-            continue
-        lines[slot] = rewrite_line(old, entries[i])
-    return entries, lines, slots
+    try:
+        draft = drafts.build_draft(lines, changes, removed=removed, leaf=leaf, span=span)
+    except UnicodeError as exc:
+        raise EditorError('不是有效的 UTF-8 会话，请用 Pi 重新导出。', 'Invalid UTF-8 session. Re-export it from Pi.') from exc
+    if not any(finding['severity'] == 'error' for finding in draft.findings):
+        draft.findings.extend(replay_findings_for_draft(
+            draft.original, draft.projected, draft.active, draft.before_active, tools))
+        output = draft.output_lines(keep_blanks=span is None and leaf is None)
+        if sum(map(len, output)) > MAX_BYTES:
+            draft.findings.append(drafts.issue(
+                'error', 'output_too_large', None,
+                '导出副本会超过 64 MiB；请先删除部分记录或拆分会话。',
+                'The exported copy would exceed 64 MiB; remove some records or split the session first.'))
+    return draft
 
 
-def validate_tree(entries):
-    if not entries or entries[0]['type'] != 'session':
-        raise EditorError('条目 #0 必须是 session 会话头。', 'Entry #0 must be a session header.')
-    version = entries[0].get('version', 1)
-    if type(version) is not int or version < 1:
-        raise EditorError('会话版本必须是正整数。', 'The session version must be a positive integer.')
-    seen = set()
-    for i, entry in enumerate(entries[1:], 1):
-        if entry['type'] == 'session':
-            raise EditorError(f'条目 #{i} 不能是第二个会话头。', f'Entry #{i} cannot be a second session header.')
-        if version < 2:
-            continue
-        key, parent = entry.get('id'), entry.get('parentId')
-        if not isinstance(key, str) or not key or key in seen:
-            raise EditorError(f'条目 #{i} 的 id 缺失或重复。', f'Entry #{i} has a missing or duplicate ID.')
-        if 'parentId' not in entry or (parent is not None and (not isinstance(parent, str) or parent not in seen)):
-            raise EditorError(f'条目 #{i} 的 parentId 必须指向前面的条目，或为 null。', f'Entry #{i}: parentId must refer to an earlier entry, or be null.')
-        seen.add(key)
-    return version
+def ensure_export_size(lines):
+    total = sum(map(len, lines))
+    if total > MAX_BYTES:
+        raise EditorError('导出副本会超过 64 MiB；请先删除部分记录或拆分会话。',
+                          'The exported copy would exceed 64 MiB; remove some records or split the session first.')
+    return total
+
+
+def require_revision(revision):
+    if not isinstance(revision, str):
+        raise EditorError('请重新打开会话。', 'Open the session again before saving.')
+
+
+def inspect_file(path, revision, changes=None, *, removed=(), leaf=None, tools='unknown', span=None):
+    require_revision(revision)
+    return prepare_source(path, revision, changes, removed=removed, leaf=leaf, span=span, tools=tools).report()
 
 
 def export_copy(folder, stem, lines):
@@ -189,21 +159,32 @@ def validated_stem(value, fallback):
 
 
 def in_workspace_bucket(folder, workspace):
-    return isinstance(workspace, str) and Path(workspace).is_absolute() and folder.resolve() == workspace_bucket(workspace).resolve()
+    try:
+        return (isinstance(workspace, str) and Path(workspace).is_absolute()
+                and folder.resolve() == workspace_bucket(workspace).resolve())
+    except (OSError, RuntimeError, ValueError):
+        return False
 
 
-def save_file(path, revision, changes, options):
-    if not isinstance(revision, str):
-        raise EditorError('请重新打开会话。', 'Open the session again before saving.')
+def save_file(path, revision, changes, options, *, removed=(), leaf=None, tools='unknown', acknowledged=False):
+    require_revision(revision)
     if not isinstance(options, dict) or options.get('mode') not in ('quick', 'custom'):
         raise EditorError('请选择另存方式。', 'Choose a Save As option.')
     quick = options['mode'] == 'quick'
     source = session_path(path)
-    entries, lines, slots = prepare_source(source, revision, changes, keep_workspace=quick)
-    header = entries[0]
-    stem = default_stem(source)
+    draft = prepare_source(source, revision, changes, removed=removed, leaf=leaf, tools=tools)
+    draft.require_exportable(acknowledged)
+    missing = object()
+    original = draft.original[0]
+    submitted_cwd = draft.projected[0].get('cwd', missing)
+    cwd_edited = original.get('cwd', missing) != submitted_cwd
+    header = {**draft.projected[0]}
+    stem = default_stem(source, '_branch' if leaf is not None else '_edited')
     if quick:
         folder = source.parent
+        header.pop('cwd', None)
+        if 'cwd' in original:
+            header['cwd'] = original['cwd']
     else:
         workspace = existing_folder(options.get('workspace'))
         stem = validated_stem(options.get('name', ''), stem)
@@ -217,61 +198,104 @@ def save_file(path, revision, changes, options):
             raise EditorError('请选择保存位置。', 'Choose where to save the file.')
         header['cwd'] = str(workspace)
     header['id'] = str(uuid.uuid4())
-    lines[slots[0]] = rewrite_line(lines[slots[0]], header)
-    return {**export_copy(folder, stem, lines), 'in_pi_directory': in_workspace_bucket(folder, header.get('cwd'))}
+    cwd_override = cwd_edited and header.get('cwd', missing) != submitted_cwd
+    draft.update_row(0, header)
+    lines = draft.output_lines(keep_blanks=leaf is None)
+    ensure_export_size(lines)
+    in_pi_directory = in_workspace_bucket(folder, header.get('cwd'))
+    return {**export_copy(folder, stem, lines), 'in_pi_directory': in_pi_directory,
+            'workspace': header.get('cwd'), 'header_cwd_override': cwd_override}
 
 
 def encode_entry(entry):
     return (dump_entry(entry) + '\n').encode('ascii')
 
 
-def split_file(path, revision, changes, start, end):
-    entries, lines, slots = prepare_source(path, revision, changes)
-    if validate_tree(entries) < 2:
-        raise EditorError('请先用 Pi 将旧版本会话迁移到当前格式。', 'Open the legacy session in Pi to upgrade its format first.')
-    if not 1 <= start <= end < len(entries):
-        raise EditorError('请选择有效的轮次范围。', 'Choose a valid range of turns.')
-    header = {**entries[0], 'id': str(uuid.uuid4()), 'timestamp': datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')}
+def split_file(path, revision, changes, start, end, *, branch=None, removed=(), tools='unknown', acknowledged=False):
+    require_revision(revision)
+    draft = prepare_source(path, revision, changes, removed=removed, leaf=branch, span=(start, end), tools=tools)
+    draft.require_exportable(acknowledged)
+    header = {**draft.projected[0], 'id': str(uuid.uuid4()), 'timestamp': datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')}
     header.pop('parentSession', None)
-    picks = entries[start:end + 1]
-    ids = {e['id'] for e in picks}
-    output = [encode_entry(header)]
-    for i, entry in enumerate(picks, start):
-        ref = REFS.get(entry['type'])
-        if ref and entry.get(ref) not in (None, 'root') and entry[ref] not in ids:
-            raise EditorError(f'条目 #{i} 引用了范围之外的记录。请扩大拆分范围。', f'Entry #{i} refers to a record outside the selection. Select a wider range.')
-        line = encode_entry({**entry, 'parentId': None}) if entry['parentId'] not in ids else lines[slots[i]]
-        output.append(line)
-    return export_copy(desktop_dir(), default_stem(path, '_split'), output)
+    draft.update_row(0, header)
+    lines = draft.output_lines(keep_blanks=False)
+    ensure_export_size(lines)
+    return export_copy(desktop_dir(), default_stem(path, '_split'), lines)
 
 
-def merge_files(path_a, path_b):
-    a, lines, _ = prepare_source(path_a)
-    b, _, _ = prepare_source(path_b)
-    if validate_tree(a) < 2 or validate_tree(b) != validate_tree(a):
+def _merge_candidate(path_a, path_b):
+    first, second = prepare_source(path_a), prepare_source(path_b)
+    first.require_exportable(acknowledged=True)
+    second.require_exportable(acknowledged=True)
+    version = first.projected[0].get('version', 1)
+    if version < 2 or second.projected[0].get('version', 1) != version:
         raise EditorError('合并要求两个文件使用相同的当前会话格式。', 'Both files must use the same current session format.')
-    if not b[1:]:
+    body_a = [first.projected[i] for i in sorted(first.projected) if i > 0]
+    body_b = [second.projected[i] for i in sorted(second.projected) if i > 0]
+    if not body_b:
         raise EditorError('第二个会话没有可合并的条目。', 'The second session has no entries to merge.')
-    used = {e['id'] for e in a[1:]}
+    header = {**first.projected[0], 'id': str(uuid.uuid4())}
+    first.update_row(0, header)
+    lines = first.output_lines()
+    used = {entry.get('id') for entry in first.projected.values() if isinstance(entry.get('id'), str)}
     mapping = {}
-    leaf = a[-1]['id'] if len(a) > 1 else None
-    if not lines[-1].endswith(b'\n'):
-        lines[-1] += b'\n'
-    for entry in b[1:]:
+    for entry in body_b:
         key = secrets.token_hex(4)
         while key in used:
             key = secrets.token_hex(4)
         used.add(key)
         mapping[entry['id']] = key
-    for i, entry in enumerate(b[1:], 1):
-        merged = {**entry, 'id': mapping[entry['id']], 'parentId': mapping.get(entry['parentId'], leaf)}
-        ref = REFS.get(entry['type'])
-        if ref and entry.get(ref) not in (None, 'root'):
-            if entry[ref] not in mapping:
-                raise EditorError(f'第二个会话的条目 #{i} 引用了不存在的记录。', f'Entry #{i} in the second session refers to a missing record.')
+    leaf = body_a[-1]['id'] if body_a else None
+    if lines and not lines[-1].endswith(b'\n'):
+        lines[-1] += b'\n'
+    all_second_lines = second.output_lines(keep_blanks=False)
+    second_lines = dict(zip(sorted(second.projected), all_second_lines))
+    for step, entry in enumerate(body_b, start=1):
+        merged = {'id': mapping[entry['id']], 'parentId': mapping.get(entry['parentId'], leaf)}
+        ref = drafts.REFS.get(entry['type'])
+        if ref and isinstance(entry.get(ref), str) and entry[ref] in mapping:
             merged[ref] = mapping[entry[ref]]
-        lines.append(encode_entry(merged))
+        raw = second_lines[sorted(second.projected)[step]]
+        line = rewrite_object(raw, updates=merged)
+        if line.startswith(b'\xef\xbb\xbf'):
+            line = line[3:]
+        if not line.endswith(b'\n'):
+            line += b'\n'
+        lines.append(line)
+    draft = drafts.build_draft(lines)
+    findings = list(draft.findings)
+    known = {(item['index'], item['code']) for item in findings}
+    for item in joined_tool_findings(draft.original, draft.projected, draft.active,
+                                     [(first.projected, first.active), (second.projected, second.active)]):
+        if (item['index'], item['code']) not in known:
+            findings.append(item)
+    total = sum(map(len, lines))
+    if total > MAX_BYTES and not any(item['code'] == 'output_too_large' for item in findings):
+        findings.append(drafts.issue(
+            'error', 'output_too_large', None,
+            '合并后的副本会超过 64 MiB；请先拆分会话。',
+            'The merged copy would exceed 64 MiB; split the sessions first.'))
+    order = {'error': 0, 'warning': 1, 'note': 2}
+    findings.sort(key=lambda item: order[item['severity']])
+    return lines, findings
+
+
+def merge_files(path_a, path_b, *, acknowledged=False):
+    lines, findings = _merge_candidate(path_a, path_b)
+    error = next((item for item in findings if item['severity'] == 'error'), None)
+    if error:
+        prefix = f"#{error['index']}: " if error['index'] is not None else ''
+        raise EditorError(prefix + error['zh'], prefix + error['en'])
+    if acknowledged is not True and any(item['severity'] == 'warning' for item in findings):
+        raise EditorError('合并后的副本有新的续聊警告，请查看并确认后再导出。',
+                          'The merged copy has new replay warnings; review and acknowledge them before exporting.')
+    ensure_export_size(lines)
     return export_copy(desktop_dir(), default_stem(path_a, '_merged'), lines)
+
+
+def inspect_merge(path_a, path_b):
+    _, findings = _merge_candidate(path_a, path_b)
+    return {'findings': findings}
 
 
 def preview_of(path):
@@ -294,6 +318,8 @@ def preview_of(path):
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 15
+
     def log_message(self, fmt, *args):
         pass
 
@@ -304,8 +330,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.end_headers()
+            self.wfile.write(data)
+        except ConnectionError:
+            # The client may cancel a superseded live preflight request.
+            self.close_connection = True
 
     def respond(self, obj, status=200):
         self.send_body(json.dumps(obj, ensure_ascii=True).encode('ascii'), 'application/json', status)
@@ -358,11 +388,12 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == '/api/file':
                 path = session_path(q.get('path', [''])[0])
                 revision, raw = load_source(path)
-                lines = [line.decode('utf-8-sig').rstrip('\r\n') for line in raw if line.strip()]
                 try:
-                    header = json.loads(lines[0]) if lines else None
-                except ValueError:
-                    header = None
+                    lines = [raw[slot].decode('utf-8-sig').rstrip('\r\n') for slot in drafts.line_slots(raw)]
+                except UnicodeError as exc:
+                    raise EditorError('不是有效的 UTF-8 会话，请用 Pi 重新导出。',
+                                      'This session is not valid UTF-8. Re-export it from Pi.') from exc
+                header = drafts.read_record(lines[0]) if lines else None
                 cwd = header.get('cwd') if isinstance(header, dict) else None
                 return self.respond({'path': str(path), 'folder': str(path.parent), 'revision': revision,
                                      'lines': lines, 'suggested_name': default_stem(path),
@@ -378,20 +409,29 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(EditorError('请求必须是 JSON。', 'The request must use JSON.'), 415)
         try:
             size = int(self.headers.get('Content-Length', 0))
-            if not 0 < size <= 64 * 1024 * 1024:
+            if not 0 < size <= MAX_BYTES:
                 return self.error(EditorError('请求为空，或编辑内容超过 64 MB。', 'The request is empty or exceeds 64 MB.'), 413)
-            data = json.loads(self.rfile.read(size))
+            data = drafts.parse_line(self.rfile.read(size))
             if not isinstance(data, dict):
                 raise EditorError('请求必须是 JSON 对象。', 'The request must be a JSON object.')
             path = urlparse(self.path).path
-            if path == '/api/save':
-                return self.respond(save_file(data['path'], data['revision'], data['changes'], data.get('options')))
-            if path == '/api/split':
-                return self.respond(split_file(data['path'], data['revision'], data['changes'], int(data['from']), int(data['to'])))
+            if path in ('/api/inspect', '/api/save', '/api/split'):
+                args = (data['path'], data['revision'], data.get('changes', {}))
+                options = {'removed': data.get('removed', []), 'tools': data.get('tools', 'unknown')}
+                if path == '/api/inspect':
+                    if 'from' in data or 'to' in data:
+                        return self.respond(inspect_file(*args, **options, leaf=data.get('branch'), span=(data.get('from'), data.get('to'))))
+                    return self.respond(inspect_file(*args, **options, leaf=data.get('leaf')))
+                options['acknowledged'] = data.get('acknowledged') is True
+                if path == '/api/save':
+                    return self.respond(save_file(*args, data.get('options'), **options, leaf=data.get('leaf')))
+                return self.respond(split_file(*args, data['from'], data['to'], **options, branch=data.get('branch')))
             if path == '/api/merge':
-                return self.respond(merge_files(data['a'], data['b']))
+                if data.get('preview') is True:
+                    return self.respond(inspect_merge(data['a'], data['b']))
+                return self.respond(merge_files(data['a'], data['b'], acknowledged=data.get('acknowledged') is True))
             return self.error(EditorError('找不到这个操作。', 'Action not found.'), 404)
-        except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError) as exc:
             return self.error(exc)
 
 

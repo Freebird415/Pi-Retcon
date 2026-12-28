@@ -20,7 +20,7 @@ class AppAssetsTest(unittest.TestCase):
                 html = page.read()
                 self.assertIn(b'<title>Pi-Retcon</title>', html)
                 self.assertIn(b'<h1>Pi-Retcon</h1>', html)
-                for asset in ('/app.js', '/i18n.js', '/save-dialog.js'):
+                for asset in ('/app.js', '/i18n.js', '/save-dialog.js', '/session-tree.js', '/editor-view.js'):
                     with self.subTest(asset=asset):
                         self.assertIn(f'src="{asset}"'.encode(), html)
                         conn.request('GET', asset)
@@ -28,6 +28,11 @@ class AppAssetsTest(unittest.TestCase):
                         self.assertEqual(response.status, 200)
                         self.assertIn('text/javascript', response.getheader('Content-Type'))
                         self.assertTrue(response.read())
+                conn.request('GET', '/editor.css')
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertIn('text/css', response.getheader('Content-Type'))
+                self.assertIn(b'.tree-slot', response.read())
             finally:
                 conn.close()
                 server.shutdown()

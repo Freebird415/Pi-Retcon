@@ -94,7 +94,7 @@ class SessionExportTest(unittest.TestCase):
         self.assertCountEqual(self.desktop.iterdir(), [self.source, self.workspace])
 
     def test_split_includes_unsaved_edits_and_merge_remaps_references(self):
-        self.source.write_bytes(self.original + b'\n' + b'{"type":"context_edit","id":"edit","parentId":"turn1","targetId":"turn1","replacement":"override"}\n')
+        self.source.write_bytes(self.original + b'\n' + b'{"type":"context_edit","id":"edit","parentId":"turn1","targetId":"turn1","replacement":{"content":"override"}}\n')
         revision, _ = editor.load_source(self.source)
         edited = json.loads(self.body)
         edited['message']['content'] = 'edited before split'
