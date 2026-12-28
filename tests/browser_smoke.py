@@ -70,6 +70,8 @@ def exercise(page, url, path, rows, screenshots):
     expect(page.locator('#desktop')).to_have_count(0)
     expect(page.get_by_role('button', name='Recent conversations', exact=True)).to_be_visible()
     expect(page.locator('#mode-workspace')).to_have_attribute('aria-pressed', 'true')
+    assert page.evaluate("() => getComputedStyle(document.querySelector('#library h2')).outlineStyle") == 'none'
+    assert page.evaluate('() => document.activeElement?.id') != 'sessions'
     expect(page.locator('#file-list [data-file]')).to_have_count(2)
     # Recent conversations are ordered newest first and show full paths.
     recent_rows = page.locator('#file-list [data-file]')
@@ -86,14 +88,23 @@ def exercise(page, url, path, rows, screenshots):
     if os.name == 'nt':
         expect(page.locator('#folder-path')).to_have_attribute('placeholder', 'This PC')
         expect(page.locator('#pick-folder')).to_be_disabled()
+        expect(page.locator('#folder-tree [data-tree-path="::drives::"]')).to_contain_text('This PC')
         anchor = Path.home().anchor
+        initial_tree_items = page.locator('#folder-tree [role="treeitem"]').count()
+        drive_tree_label = page.locator('#folder-tree .tree-label', has_text=anchor).first
+        drive_tree_label.evaluate("el => el.parentElement.querySelector('.tree-toggle').click()")
+        page.wait_for_function("n => document.querySelectorAll('#folder-tree [role=treeitem]').length > n", arg=initial_tree_items)
+        drive_tree_label.evaluate("el => el.parentElement.querySelector('.tree-toggle').click()")
+        expect(page.locator('#folder-tree [role="treeitem"]')).to_have_count(initial_tree_items)
         page.locator('#folder-list button[data-pick-dir]', has_text=anchor).first.click()
         expect(page.locator('#folder-path')).to_have_value(anchor)
         expect(page.locator('#pick-folder')).to_be_enabled()
+        expect(page.locator('#folder-tree .folder-tree-row.selected')).to_contain_text(anchor)
         page.locator('#folder-list button[data-pick-dir="::drives::"]').click()
         expect(page.locator('#folder-path')).to_have_value('')
         expect(page.locator('#pick-folder')).to_be_disabled()
         expect(page.locator('#folder-status')).to_have_text('Choose a drive')
+        expect(page.locator('#folder-tree .folder-tree-row.selected')).to_contain_text('This PC')
     page.locator('#folder-path').fill(str(path.parent))
     page.locator('#folder-path').press('Enter')
     expect(page.locator('#pick-folder')).to_be_enabled()
@@ -542,6 +553,7 @@ def edge_cases(browser, url, folder):
     page.locator('#folder-path').fill(str(folder))
     page.locator('#folder-path').press('Enter')
     expect(page.locator('#pick-folder')).to_be_enabled()
+    expect(page.locator('#folder-tree')).to_be_visible()
     page.locator('#pick-folder').click()
     expect(page.locator('#folders-dialog')).to_be_hidden()
     expect(page.locator('#workspace-status')).to_contain_text('Workspace selected')

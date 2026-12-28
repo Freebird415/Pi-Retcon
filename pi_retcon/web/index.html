@@ -21,7 +21,7 @@
   .appbar{border-bottom:1px solid var(--line)} .appbar .wrap,.lineup{display:flex;gap:.65rem;align-items:center;flex-wrap:wrap} .appbar .wrap{padding-block:.8rem}
   #open-form{display:flex;flex:1 1 300px;gap:.5rem} #location{min-width:0;flex:1;width:100%}
   #notice,#editor-notice{overflow-wrap:anywhere} #notice:not(:empty),#editor-notice:not(:empty){padding-block:.45rem}
-  #library{padding-block:1.6rem 3rem} .library-tools{margin:.75rem 0} .files{list-style:none;padding:0;margin:.85rem 0}
+  #library{padding-block:1.6rem 3rem} #library h2:focus,#library h2:focus-visible{outline:none} .library-tools{margin:.75rem 0} .files{list-style:none;padding:0;margin:.85rem 0}
   .files li{border-top:1px solid var(--line)} .file{display:grid;grid-template-columns:2rem minmax(0,1fr) auto;align-items:center;gap:.75rem;text-align:left;width:100%;border:0;border-radius:0;background:transparent;padding:.8rem .35rem}
   .file:hover{background:var(--panel)} .file:focus-visible{outline-offset:-2px} .file small,.file strong,.ellipsis{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis} .file small{font-size:.75rem}
   .file-code{font:11px var(--mono);color:var(--dim);text-align:center} .split{margin-top:.6rem} #merge-form select{max-width:100%}
@@ -200,9 +200,14 @@
 </dialog>
 <dialog id="folders-dialog" aria-labelledby="folders-title">
   <h2 id="folders-title"></h2>
-  <form id="folder-form" class="input-row"><input id="folder-path" data-i18n-label="文件或目录路径" autocomplete="off" spellcheck="false"><button data-i18n="进入目录">进入目录</button></form>
-  <p class="dim" id="folder-status" role="status"></p><p id="folder-error" class="error" role="alert"></p>
-  <ul id="folder-list"></ul>
+  <div class="folder-browser">
+    <nav class="folder-tree-pane" data-i18n-label="目录树"><ul id="folder-tree" class="folder-tree" role="tree"></ul></nav>
+    <div class="folder-main">
+      <form id="folder-form" class="input-row"><input id="folder-path" data-i18n-label="文件或目录路径" autocomplete="off" spellcheck="false"><button data-i18n="进入目录">进入目录</button></form>
+      <p class="dim" id="folder-status" role="status"></p><p id="folder-error" class="error" role="alert"></p>
+      <ul id="folder-list"></ul>
+    </div>
+  </div>
   <div class="dialog-actions"><button type="button" id="cancel-folder" data-i18n="取消">取消</button><button type="button" class="primary" id="pick-folder" data-i18n="选择此目录">选择此目录</button></div>
 </dialog>
 </body>

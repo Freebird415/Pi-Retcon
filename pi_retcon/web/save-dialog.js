@@ -7,6 +7,13 @@ let pickerTarget = '';
 let pickerFolder = null;
 let pickerCallback = null;
 let folderRequest = 0;
+let folderWindows = false;
+let folderRoot = '/';
+let treeCache = new Map();
+let treeLoading = new Map();
+let treeExpanded = new Set();
+let treeSelected = null;
+let treeToken = 0;
 let saveLeaf = null;
 let saveRequest = 0;
 let saveReport = null;
@@ -148,6 +155,136 @@ async function submitSave(event) {
   finally { updateSaveOptions(); }
 }
 
+function renderFolderTree() {
+  const tree = $('folder-tree');
+  if (!tree) return;
+  const branch = (path, name) => {
+    const expanded = treeExpanded.has(path);
+    const loaded = treeCache.has(path);
+    const children = treeCache.get(path) || [];
+    const canExpand = !loaded || children.length > 0;
+    const toggle = canExpand
+      ? `<button type="button" class="tree-toggle" data-tree-toggle="${esc(path)}" aria-label="${esc(t(expanded ? '收起' : '展开'))}" aria-expanded="${expanded}">${expanded ? '▾' : '▸'}</button>`
+      : '<span class="tree-toggle-spacer" aria-hidden="true"></span>';
+    let group = '';
+    if (expanded) {
+      if (!loaded) group = `<ul role="group"><li class="tree-loading">${t('正在读取目录…')}</li></ul>`;
+      else if (children.length) group = `<ul role="group">${children.map(child => branch(child.path, child.name)).join('')}</ul>`;
+    }
+    return `<li role="treeitem" aria-expanded="${expanded}" aria-selected="${treeSelected === path}"><div class="folder-tree-row${treeSelected === path ? ' selected' : ''}">${toggle}<button type="button" class="tree-label" data-tree-path="${esc(path)}">${esc(name)}</button></div>${group}</li>`;
+  };
+  tree.innerHTML = branch(folderRoot, folderWindows ? t('此电脑') : '/');
+  tree.querySelector('.folder-tree-row.selected')?.scrollIntoView({block:'nearest'});
+}
+
+async function loadTreeChildren(path) {
+  if (treeCache.has(path)) return treeCache.get(path);
+  if (treeLoading.has(path)) return treeLoading.get(path);
+  const pending = folderData(path, true).then(data => (data.dirs || []).map(dir => ({name: dir.name, path: dir.path})));
+  treeLoading.set(path, pending);
+  try {
+    const dirs = await pending;
+    treeCache.set(path, dirs);
+    return dirs;
+  } finally {
+    treeLoading.delete(path);
+  }
+}
+
+async function toggleTreeNode(path) {
+  if (treeExpanded.has(path)) {
+    treeExpanded.delete(path);
+    renderFolderTree();
+    return;
+  }
+  treeExpanded.add(path);
+  renderFolderTree();
+  const token = treeToken;
+  try {
+    await loadTreeChildren(path);
+  } catch (error) {
+    if (token === treeToken && !treeCache.has(path)) treeExpanded.delete(path);
+    if (token === treeToken && $('folders-dialog').open) $('folder-error').textContent = error.message;
+  }
+  if (token === treeToken && $('folders-dialog').open) renderFolderTree();
+}
+
+async function revealTreePath(path) {
+  if (!path || !$('folders-dialog').open) return;
+  const token = ++treeToken;
+  try {
+    treeExpanded.add(folderRoot);
+    await loadTreeChildren(folderRoot);
+    if (token !== treeToken || !$('folders-dialog').open) return;
+    renderFolderTree();
+    if (folderWindows) {
+      if (path === folderRoot) {
+        treeSelected = folderRoot;
+      } else {
+        const drives = treeCache.get(folderRoot) || [];
+        const prefix = path.slice(0, 3).toLowerCase();
+        const driveNode = drives.find(item => item.path.toLowerCase() === prefix);
+        if (!driveNode) {
+          treeSelected = null;
+          renderFolderTree();
+          return;
+        }
+        const drive = driveNode.path;
+        treeSelected = drive;
+        treeExpanded.add(drive);
+        await loadTreeChildren(drive);
+        if (token !== treeToken || !$('folders-dialog').open) return;
+        renderFolderTree();
+        if (path !== drive) {
+          const rest = path.slice(3).split(/[\\/]+/).filter(Boolean);
+          let current = drive;
+          for (let i = 0; i < rest.length; i++) {
+            current = current.replace(/[\\/]+$/, '') + '\\' + rest[i];
+            if (i < rest.length - 1) {
+              treeExpanded.add(current);
+              await loadTreeChildren(current);
+              if (token !== treeToken || !$('folders-dialog').open) return;
+              renderFolderTree();
+            } else {
+              treeSelected = current;
+            }
+          }
+        }
+      }
+    } else if (path === folderRoot) {
+      treeSelected = folderRoot;
+    } else {
+      const parts = path.split('/').filter(Boolean);
+      let current = folderRoot;
+      for (let i = 0; i < parts.length; i++) {
+        current = current === '/' ? '/' + parts[i] : current + '/' + parts[i];
+        if (i < parts.length - 1) {
+          treeExpanded.add(current);
+          await loadTreeChildren(current);
+          if (token !== treeToken || !$('folders-dialog').open) return;
+          renderFolderTree();
+        } else {
+          treeSelected = current;
+        }
+      }
+    }
+    renderFolderTree();
+  } catch (error) {
+    // The main folder pane reports path errors; a failed branch can stay collapsed.
+  }
+}
+
+function resetFolderTree(windows) {
+  folderWindows = windows;
+  folderRoot = windows ? '::drives::' : '/';
+  treeCache = new Map();
+  treeLoading = new Map();
+  treeExpanded = new Set([folderRoot]);
+  treeSelected = null;
+  treeToken++;
+  $('folder-tree').replaceChildren();
+}
+
 async function browseFolders(path) {
   const request = ++folderRequest;
   pickerFolder = null;
@@ -166,6 +303,7 @@ async function browseFolders(path) {
       `<li><button type="button" data-pick-dir="${esc(dir.path)}">${esc(dir.name)}</button></li>`).join('');
     $('folder-status').textContent = drivesRoot ? t('选择一个驱动器') : data.dirs.length ? '' : t('没有子目录。');
     $('pick-folder').disabled = drivesRoot;
+    revealTreePath(drivesRoot ? folderRoot : data.path);
   } catch (error) {
     if (request !== folderRequest) return;
     $('folder-list').replaceChildren();
@@ -182,8 +320,9 @@ function openFolderPicker(target, initialPath = null, onPick = null) {
   const targetPath = target ? pathInput(target) || pickedWorkspace?.path || saveSession?.folder || '' : '';
   const path = initialPath || targetPath || (windows ? '::drives::' : '');
   $('folders-title').textContent = t(onPick ? '选择目录' : target === 'workspace' ? '选择工作区' : '选择保存目录');
-  $('folder-path').value = path;
+  $('folder-path').value = path === '::drives::' ? '' : path;
   $('folder-list').replaceChildren();
+  resetFolderTree(windows);
   $('folders-dialog').showModal();
   browseFolders(path);
 }
@@ -213,6 +352,12 @@ $('folder-list').addEventListener('click', event => {
   const path = event.target.closest('button')?.dataset.pickDir;
   if (path) browseFolders(path);
 });
+$('folder-tree').addEventListener('click', event => {
+  const toggle = event.target.closest('[data-tree-toggle]');
+  if (toggle) { toggleTreeNode(toggle.dataset.treeToggle); return; }
+  const label = event.target.closest('[data-tree-path]');
+  if (label) browseFolders(label.dataset.treePath);
+});
 $('pick-folder').onclick = () => {
   if (!pickerFolder) return;
   if (pickerCallback) {
@@ -228,4 +373,4 @@ $('pick-folder').onclick = () => {
   else { editedFolder = true; updateSaveOptions(); }
 };
 $('cancel-folder').onclick = () => $('folders-dialog').close();
-$('folders-dialog').addEventListener('close', () => { folderRequest++; pickerCallback = null; pickerTarget = ''; });
+$('folders-dialog').addEventListener('close', () => { folderRequest++; treeToken++; pickerCallback = null; pickerTarget = ''; treeCache.clear(); treeLoading.clear(); treeExpanded.clear(); treeSelected = null; $('folder-tree').replaceChildren(); });

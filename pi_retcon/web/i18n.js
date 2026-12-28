@@ -51,6 +51,7 @@ const english = {
   '选择工作区': 'Choose a workspace', '选择保存目录': 'Choose a save folder', '进入目录': 'Go to folder',
   '选择此目录': 'Select this folder', '没有子目录。': 'No subfolders.', '正在读取目录…': 'Loading folders…',
   '此电脑': 'This PC', '选择一个驱动器': 'Choose a drive',
+  '目录树': 'Folder tree', '展开': 'Expand', '收起': 'Collapse',
   '会话分支和轮次': 'Session branches and turns', '内容筛选': 'Filter content', '显示内容类别': 'Visible content types', '显示全部': 'Show all',
   '本轮元素树': 'Turn outline', '设置与切换': 'Settings and switches', '工具调用': 'Tool calls', '其他记录': 'Other records',
   '服务商': 'Provider', '模型 ID': 'Model ID', '会话名称': 'Session name', '摘要': 'Summary', '替换内容': 'Replacement content',
