@@ -79,11 +79,14 @@ button.danger:hover:not(:disabled){border-color:#ffc0a4}
 @media(max-width:650px){#folders-dialog{width:calc(100% - 2rem);height:min(90vh,720px)}.folder-browser{grid-template-columns:1fr;grid-template-rows:minmax(100px,170px) minmax(0,1fr);height:min(62vh,510px)}}
 
 /* Draft state: green means changed, grey means deleted; both can show at once. */
-.record.changed{border-left:3px solid var(--green)}
+.record{position:relative;--record-gap:4px;--record-bar:2px;--record-edge:1px}
+.record::before,.record::after{content:'';position:absolute;width:var(--record-bar);top:7px;bottom:7px;border-radius:999px;opacity:0;transform:scaleY(.78);pointer-events:none}
+.record.changed::before{left:calc(-1 * (var(--record-edge) + var(--record-gap) + var(--record-bar)));background:var(--green);box-shadow:0 0 7px #95d9a855;opacity:1;transform:none}
+.record.removed:not(.changed)::before{left:calc(-1 * (var(--record-edge) + var(--record-gap) + var(--record-bar)));background:#8d949e;box-shadow:0 0 7px #8d949e44;opacity:1;transform:none}
+.record.changed.removed::before{left:calc(-1 * (var(--record-edge) + var(--record-gap) + var(--record-bar)));background:var(--green);box-shadow:0 0 7px #95d9a855;opacity:1;transform:none}
+.record.changed.removed::after{left:calc(-1 * (var(--record-edge) + 2 * var(--record-gap) + 2 * var(--record-bar)));background:#8d949e;box-shadow:0 0 7px #8d949e44;opacity:1;transform:none}
+@media(max-width:550px){.record{--record-gap:3px}}
 .record.removed{background:#1b1d20;border-style:dashed;border-color:#4d535d}
-.record.removed:not(.changed){border-left:3px solid #7a818c}
-.record.changed.removed{border-left:3px solid #7a818c;position:relative}
-.record.changed.removed::before{content:'';position:absolute;left:-3px;top:-1px;bottom:-1px;width:3px;background:linear-gradient(to bottom,var(--green) 0 50%,#7a818c 50% 100%);border-radius:7px 0 0 7px}
 .record.removed .record-head h3,.record.removed .part summary b{color:var(--dim)}
 .record.removed .part-body{opacity:.92}
 .record-badge{display:inline-flex;align-items:center;padding:.04rem .46rem;border-radius:999px;font-size:.7rem;line-height:1.55;border:1px solid transparent;letter-spacing:.02em}
@@ -93,7 +96,6 @@ button.danger:hover:not(:disabled){border-color:#ffc0a4}
 .raw-preview{max-height:16rem;overflow:auto}
 .orphan-removed{margin-top:1.2rem;padding-top:.9rem;border-top:1px dashed var(--line)}
 .orphan-removed h3{color:var(--dim);font-size:.9rem;margin-bottom:.55rem}
-.part.changed{box-shadow:inset 2px 0 0 var(--green)}
 .part.changed>summary b{color:var(--green)}
 .outline-row.changed>button{color:var(--green)}
 .outline-row.part-node.changed>button{color:var(--green)}

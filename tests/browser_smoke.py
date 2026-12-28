@@ -587,18 +587,29 @@ def edge_cases(browser, url, folder):
     expect(page.locator('#outline .outline-row.changed')).to_have_count(1)
     expect(card.locator('.record-badge.edited')).to_be_visible()
     expect(card.locator('.part.changed')).to_have_count(1)
+    bar = lambda sel: page.evaluate("([card, p]) => { const s = getComputedStyle(document.querySelector(card), p); return {content: s.content, left: s.left, width: s.width, color: s.backgroundColor, opacity: s.opacity}; }", [f'article[data-entry="2"]', sel])
+    green_only = bar('::before')
+    assert green_only['left'] == '-7px' and green_only['width'] == '2px' and green_only['opacity'] == '1', green_only
+    assert bar('::after')['opacity'] == '0'
     card.get_by_role('button', name='Delete record').click()
     page.get_by_role('button', name='Delete in draft').click()
     expect(card).to_have_class(re.compile(r'\bremoved\b'))
     expect(card.locator('.record-badge.edited')).to_be_visible()
     expect(card.locator('.record-badge.removed')).to_be_visible()
     expect(card.locator('textarea')).to_have_count(0)
+    both_green, both_gray = bar('::before'), bar('::after')
+    assert both_green['left'] == '-7px' and both_gray['left'] == '-13px', (both_green, both_gray)
+    assert page.evaluate("() => getComputedStyle(document.querySelector('article[data-entry=\"2\"]')).borderLeftWidth") == '1px'
+    assert both_green['opacity'] == both_gray['opacity'] == '1'
+    assert both_green['color'] != both_gray['color']
     expect(card.get_by_text('edited before deletion', exact=True)).to_be_visible()
     expect(page.locator('#outline .outline-row.removed')).to_have_count(1)
     card.get_by_role('button', name='Cancel deletion').click()
     expect(card).not_to_have_class(re.compile(r'\bremoved\b'))
     expect(card.get_by_role('textbox', name='Entry 2 · Agent reply')).to_have_value('edited before deletion')
     expect(card.locator('.record-badge.removed')).to_be_hidden()
+    removed_only = bar('::before')
+    assert removed_only['left'] == '-7px' and removed_only['opacity'] == '1' and bar('::after')['opacity'] == '0'
     card.get_by_role('button', name='Revert').click()
     expect(card.get_by_role('textbox', name='Entry 2 · Agent reply')).to_have_value('answer one')
     expect(card.locator('.record-badge.edited')).to_be_hidden()
