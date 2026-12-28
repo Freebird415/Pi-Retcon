@@ -23,6 +23,7 @@ Pi-Retcon is a local browser UI for [Pi](https://github.com/earendil-works/pi) s
 | **Replay preflight** | Expand the collapsible panel for structure checks, replay warnings, and the model and thinking level inferred from the records. Structure errors block export; replay warnings require acknowledgment, not a promise that the API will accept the copy. |
 | **Full and branch copies** | **Save as** keeps the remaining tree. **Save to this point** explicitly exports only the path from the root to the chosen record. Neither overwrites the source. |
 | **Split and merge** | Export a range on the viewed path or combine two Pi sessions. Both outputs go to the desktop. |
+| **Motion** | Clicks, panels, lists, and the branch rail animate with short, coordinated transitions. Everything turns off automatically when your system asks for reduced motion. |
 | **English / 中文** | Switch languages without discarding your edits. |
 
 ## Quick start

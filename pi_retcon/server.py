@@ -28,8 +28,9 @@ if hasattr(sys, '_MEIPASS'):
 else:
     WEB_ROOT = Path(__file__).resolve().parent / 'web'
 ASSETS = {'/': ('index.html', 'text/html'), '/editor.css': ('editor.css', 'text/css'),
+          '/motion.css': ('motion.css', 'text/css'),
           **{f'/{name}.js': (f'{name}.js', 'text/javascript') for name in
-             ('app', 'i18n', 'save-dialog', 'session-tree', 'editor-view')}}
+             ('app', 'i18n', 'save-dialog', 'session-tree', 'editor-view', 'motion')}}
 REFS = drafts.REFS
 
 

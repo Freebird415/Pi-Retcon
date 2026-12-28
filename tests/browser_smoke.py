@@ -601,6 +601,114 @@ def edge_cases(browser, url, folder):
     page.locator('#cancel-merge').click()
     check_errors(page, errors)
 
+
+def motion_cases(browser, url, folder):
+    """With motion enabled, clicks and switches must animate and then settle."""
+    page = browser.new_page(locale='en-US', viewport={'width': 1440, 'height': 900},
+                            reduced_motion='no-preference')
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.goto(url)
+    expect(page.get_by_role('heading', name='Recent conversations', exact=True)).to_be_visible()
+    assert page.evaluate("() => matchMedia('(prefers-reduced-motion: no-preference)').matches")
+    page.evaluate("""() => {
+      window.__started = 0;
+      document.addEventListener('animationstart', () => { window.__started++; }, true);
+      const animate = Element.prototype.animate;
+      Element.prototype.animate = function (...args) { window.__started++; return animate.apply(this, args); };
+    }""")
+
+    def started():
+        return page.evaluate('() => window.__started')
+
+    def settled():
+        page.wait_for_function('() => window.motion && window.motion.settle()')
+
+    # The default list cascades in.
+    assert page.evaluate("() => getComputedStyle(document.querySelector('#file-list li')).animationName") == 'motion-row'
+    assert page.evaluate("() => document.querySelector('#file-list li').style.getPropertyValue('--i')") == '0'
+
+    # Switching open mode slides the pill and re-renders the list.
+    before = started()
+    page.locator('#mode-jsonl').click()
+    expect(page.get_by_role('heading', name='Files', exact=True)).to_be_visible()
+    assert page.evaluate("() => document.querySelector('.mode-switch').style.getPropertyValue('--switch-x')") == '100%'
+    assert started() > before
+    settled()
+
+    # Opening a session animates the editor, the rail, and the record cards.
+    target = folder / 'source.jsonl'
+    before = started()
+    position = page.evaluate(
+        "path => [...document.querySelectorAll('#file-list [data-file]')].findIndex(el => el.dataset.file === path)",
+        str(target))
+    assert position >= 0
+    page.locator('#file-list [data-file]').nth(position).click()
+    expect(page.locator('#round h2')).to_have_text('Turn 1')
+    assert started() > before
+    settled()
+
+    # Typing must stay calm: no entrance animations while editing text.
+    before = started()
+    field = page.locator('#round textarea[data-field]').first
+    field.fill('typing should not animate anything')
+    page.wait_for_timeout(450)
+    assert started() == before, 'typing triggered an animation'
+    assert page.locator('.rail-fresh').count() == 0
+    assert page.evaluate("() => [...document.querySelectorAll('.mode-switch button')].every(b => b.offsetHeight <= 40)")
+
+    # A structural rail change (fold, then unfold) animates and leaves no overlap.
+    fold = page.locator('[data-fold-group]').first
+    before = started()
+    fold.click()
+    expect(page.locator('.rail-fresh')).to_have_count(1)
+    assert started() > before
+    settled()
+    positions = page.locator('.tree-slot').evaluate_all('nodes => nodes.map(n => n.getBoundingClientRect().toJSON())')
+    for i, one in enumerate(positions):
+        assert not any(one['left'] < two['right'] and two['left'] < one['right'] and
+                       one['top'] < two['bottom'] and two['top'] < one['bottom'] for two in positions[i+1:])
+
+    # Expanding a panel animates its content instead of popping it open.
+    before = started()
+    page.locator('#filter-panel summary').click()
+    expect(page.locator('#filter-panel')).to_have_attribute('open', '')
+    settled()
+    assert page.locator('#filter-panel #filters').is_visible()
+
+    # Dialogs and the folder tree animate too.
+    before = started()
+    page.locator('#save').click()
+    expect(page.locator('#save-dialog')).to_be_visible()
+    assert started() > before
+    settled()
+    page.locator('#cancel-save').click()
+    expect(page.locator('#save-dialog')).to_be_hidden()
+
+    # Drop the typing edit so leaving the session needs no confirmation.
+    page.locator('#round [data-reset]').first.click()
+    expect(page.locator('#counts')).not_to_contain_text('Unsaved')
+    before = started()
+    page.locator('#back').click()
+    expect(page.get_by_role('heading', name='Files', exact=True)).to_be_visible()
+    page.locator('[data-pick-directory]').click()
+    expect(page.locator('#folders-dialog')).to_be_visible()
+    assert started() > before
+    settled()
+    page.locator('#cancel-folder').click()
+    expect(page.locator('#folders-dialog')).to_be_hidden()
+
+    page.close()
+    assert not errors, errors
+
+    # Reduced motion must switch every animation off.
+    page = browser.new_page(locale='en-US', viewport={'width': 1440, 'height': 900}, reduced_motion='reduce')
+    page.goto(url)
+    expect(page.get_by_role('heading', name='Recent conversations', exact=True)).to_be_visible()
+    assert page.evaluate("() => getComputedStyle(document.querySelector('#file-list li')).animationName") == 'none'
+    assert page.evaluate("() => getComputedStyle(document.querySelector('button')).transitionDuration") in ('0s', '0s, 0s, 0s')
+    page.close()
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--screenshots', type=Path)
@@ -633,6 +741,7 @@ def main():
                 exercise(page, url, path, rows, args.screenshots)
                 page.close()
                 edge_cases(browser, url, root)
+                motion_cases(browser, url, root)
                 browser.close()
             finally:
                 http.shutdown()

@@ -174,6 +174,7 @@ function renderFolderTree() {
     return `<li role="treeitem" aria-expanded="${expanded}" aria-selected="${treeSelected === path}"><div class="folder-tree-row${treeSelected === path ? ' selected' : ''}">${toggle}<button type="button" class="tree-label" data-tree-path="${esc(path)}">${esc(name)}</button></div>${group}</li>`;
   };
   tree.innerHTML = branch(folderRoot, folderWindows ? t('此电脑') : '/');
+  window.motion?.index(tree, '.folder-tree-row', 24);
   tree.querySelector('.folder-tree-row.selected')?.scrollIntoView({block:'nearest'});
 }
 
@@ -301,6 +302,7 @@ async function browseFolders(path) {
     const parent = data.parent ? [{name:t('‹ 上一级'), path:data.parent}] : [];
     $('folder-list').innerHTML = [...parent, ...data.dirs].map(dir =>
       `<li><button type="button" data-pick-dir="${esc(dir.path)}">${esc(dir.name)}</button></li>`).join('');
+    window.motion?.index($('folder-list'));
     $('folder-status').textContent = drivesRoot ? t('选择一个驱动器') : data.dirs.length ? '' : t('没有子目录。');
     $('pick-folder').disabled = drivesRoot;
     revealTreePath(drivesRoot ? folderRoot : data.path);

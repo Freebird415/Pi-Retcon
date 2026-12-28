@@ -23,7 +23,11 @@ function notice(text = '') {
   $('notice').textContent = $('editor').hidden ? text : '';
   $('editor-notice').textContent = $('editor').hidden ? '' : text;
 }
-function show(view) { $('library').hidden = view !== 'library'; $('editor').hidden = view !== 'editor'; }
+function show(view) {
+  $('library').hidden = view !== 'library';
+  $('editor').hidden = view !== 'editor';
+  window.motion?.view(view === 'library' ? $('library') : $('editor'));
+}
 function hasUnsaved() {
   if (!state) return false;
   const {edits,removed,saved} = state;
@@ -55,6 +59,7 @@ function applyOpenMode() {
   const workspace = openMode === 'workspace';
   $('mode-workspace').setAttribute('aria-pressed', String(workspace));
   $('mode-jsonl').setAttribute('aria-pressed', String(!workspace));
+  $('mode-workspace').parentElement.style.setProperty('--switch-x', workspace ? '0%' : '100%');
   const input = $('location');
   input.placeholder = t(workspace ? '输入工作区或目录路径' : '粘贴 JSONL 文件或目录路径');
   input.setAttribute('aria-label', t(workspace ? '工作区或目录路径' : '文件或目录路径'));
@@ -230,6 +235,7 @@ function renderLibrary(data, preserve = false) {
     } else $('merge-b').selectedIndex = 1;
     $('merge-form').addEventListener('submit', merge);
   }
+  window.motion?.index($('file-list'));
   const heading = $('library').querySelector('h2');
   if (heading) {
     heading.tabIndex = -1;

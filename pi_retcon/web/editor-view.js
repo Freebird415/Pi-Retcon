@@ -51,17 +51,21 @@ function renderRail() {
   const edges = layout.edges.map(([a, b]) => {
     const start = layout.boxes.get(a), end = layout.boxes.get(b);
     const x = start.x + start.width + 8;
-    return `<path class="link${path.has(a) && path.has(b) ? ' active-path' : ''}" d="M${x} ${cy(start)} H${x + 12} V${cy(end)} H${end.x + 8}"/>`;
+    return `<path class="link${path.has(a) && path.has(b) ? ' active-path' : ''}" pathLength="1" d="M${x} ${cy(start)} H${x + 12} V${cy(end)} H${end.x + 8}"/>`;
   }).join('');
   const current = currentGroup()?.id;
-  rail.innerHTML = `<svg width="${layout.width + 16}" height="${Math.max(layout.lanes, 1) * 47 + 4}" aria-hidden="true">${edges}</svg>` + layout.order.map(id => {
+  const signature = `${layout.order.join(',')}|${layout.edges.map(edge => edge.join('>')).join(',')}`;
+  const structural = state.railSignature !== signature;
+  state.railSignature = signature;
+  rail.innerHTML = `<svg width="${layout.width + 16}" height="${Math.max(layout.lanes, 1) * 47 + 4}" aria-hidden="true">${edges}</svg>` + layout.order.map((id, index) => {
     const group = graph.groups.get(id), box = layout.boxes.get(id), turn = graph.turns.get(group.turn);
     const name = group.turn ? `${String(turn.number).padStart(2,'0')}${id !== group.turn ? '·' : ''}` : t('设置');
     const folded = collapsed.has(id), hasChildren = group.children.length > 1 || folded;
-    return `<span class="tree-slot" style="left:${box.x + 8}px;top:${cy(box) - 15}px;width:${box.width}px">
+    return `<span class="tree-slot" style="left:${box.x + 8}px;top:${cy(box) - 15}px;width:${box.width}px;--i:${index}">
       <button type="button" class="node${path.has(id) ? ' active-path' : ''}${group.items.some(i => state.edits.has(i)) ? ' changed' : ''}" data-group="${id}" aria-label="${esc(groupDescription(group))}" ${current === id ? 'aria-current="true"' : ''}><span class="node-label">${esc(name)}</span></button>
       ${hasChildren ? `<button type="button" class="tree-fold" data-fold-group="${id}" aria-expanded="${!folded}" aria-label="${esc(t(folded ? '展开分支' : '收起分支'))}">${folded ? '+' : '−'}</button>` : ''}</span>`;
   }).join('');
+  rail.classList.toggle('rail-fresh', structural);
   const hasTurns = [...graph.turns.values()].some(turn => turn.number > 0);
   for (const id of ['first', 'last', 'split', 'select-turns']) $(id).disabled = !hasTurns;
   $('jump-form').hidden = !hasTurns;
@@ -228,6 +232,9 @@ function renderRound() {
     return;
   }
   const rows = groupRoundRows(group);
+  const signature = [group.id, rows.join(','), [...state.filters].join(''), state.rawModes.size].join('|');
+  const structural = state.roundSignature !== signature;
+  state.roundSignature = signature;
   const stamp = state.entries[group.turn]?.timestamp ?? state.entries[rows[0]]?.timestamp;
   const time = typeof stamp === 'string' && !Number.isNaN(Date.parse(stamp)) ? new Date(stamp).toLocaleString(document.documentElement.lang, {hour12:false}) : '';
   const content = rows.map(recordHTML).join('');
@@ -243,6 +250,8 @@ function renderRound() {
     ${hasThought ? `<button id="clear-round-thinking">${t('删除本轮思考')}</button>` : ''}
     ${group.turn ? `<button id="delete-current-turn">${t('删除本轮')}</button>` : ''}</div></div>
     ${content || `<p class="filter-empty">${t(rows.length ? '筛选后没有可见内容。' : '这个文件没有会话条目。')}</p>`}`;
+  window.motion?.index($('round'), '.record', 12);
+  if (structural) window.motion?.rise($('round'), {distance: 8, duration: 240});
   updateFoldButton();
   renderOutline();
   paintRowChecks();
@@ -285,9 +294,13 @@ function renderOutline() {
     if (!one) for (const part of parts) html.push(`<div class="outline-row part-node" style="--indent:${indent + 10}px"><button data-jump-row="${i}" data-jump-part="${part.id}">${esc(part.label)}</button></div>`);
     if (!collapsed || rest.length < 2) for (let n = rest.length - 1; n >= 0; n--) stack.push([rest[n], depth + Number(rest.length > 1)]);
   }
+  const markup = html.join('') || `<p class="outline-empty">${t('筛选后没有可见内容。')}</p>`;
+  const structural = state.outlineSignature !== markup;
+  state.outlineSignature = markup;
   const scroll = nav.scrollTop;
-  nav.innerHTML = html.join('') || `<p class="outline-empty">${t('筛选后没有可见内容。')}</p>`;
+  nav.innerHTML = markup;
   nav.scrollTop = scroll;
+  if (structural) window.motion?.fade(nav, {duration: 160});
 }
 
 function updateFoldButton() {
