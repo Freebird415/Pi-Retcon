@@ -5,7 +5,7 @@
 // synthetic node/group 0 with no item or owner; a lone body root stays as-is.
 // `roots` lists the resulting root IDs, shared by both the row and group trees.
 // Supply the original entry at a removed index to stitch via its source links.
-function buildSessionGraph(entries, removed = new Set()) {
+function buildSessionGraph(entries, removed = new Set(), keepRemovedUserTurns = false) {
   const header = entries[0];
   const hasHeader = Object.hasOwn(entries, 0) && !removed.has(0);
   // Only a recognizable v1 header selects linear mode; bad headers do not
@@ -30,21 +30,26 @@ function buildSessionGraph(entries, removed = new Set()) {
     // stitched parent of a removed row makes even long runs of removals cheap.
     const parent = legacy ? previous : validBody ? survivingRowById.get(entry.parentId) ?? null : null;
     const isRemoved = removed.has(index);
-    if (!legacy && validBody && typeof entry.id === 'string' && entry.id !== '' && !survivingRowById.has(entry.id)) {
-      survivingRowById.set(entry.id, isRemoved ? parent : index);
-    }
-    if (isRemoved) continue;
-
     const startsTurn = validBody && entry.type === 'message' && entry.message?.role === 'user';
+    // With keepRemovedUserTurns, a deleted user message stays as a tombstone so
+    // its turn is still shown; other removed rows are still stitched to ancestors.
+    const keep = !isRemoved || (keepRemovedUserTurns && startsTurn);
+    if (!legacy && validBody && typeof entry.id === 'string' && entry.id !== '' && !survivingRowById.has(entry.id)) {
+      survivingRowById.set(entry.id, isRemoved && !keep ? parent : index);
+    }
+    if (!keep) continue;
+
     const turn = startsTurn ? index : nodes.get(parent)?.turn ?? 0;
     if (startsTurn) turns.set(turn, {id:turn, number:++number, items:[]});
     turns.get(turn).items.push(index);
-    nodes.set(index, {index, parent, children:[], turn});
+    const node = {index, parent, children:[], turn};
+    if (isRemoved) node.removed = true;
+    nodes.set(index, node);
     if (parent === null) bodyRoots.push(index);
     else nodes.get(parent).children.push(index);
     previous = index;
-    // Unparseable/non-body drafts stay visible, but only body objects can be active.
-    if (validBody) active = index;
+    // Unparseable/non-body drafts stay visible, but only non-deleted body objects can be active.
+    if (validBody && !isRemoved) active = index;
   }
 
   let roots = bodyRoots;

@@ -287,16 +287,23 @@ function emptyAfterThinking(i) {
 }
 function isRemoved(i) { return state.hiddenRows.has(i); }
 
-function nearestSurvivingAncestor(row) {
+function nearestVisibleAncestor(row) {
   let parent = state.fullGraph.nodes.get(row)?.parent ?? null;
-  while (parent !== null && state.hiddenRows.has(parent)) parent = state.fullGraph.nodes.get(parent)?.parent ?? null;
+  while (parent !== null && !state.graph.nodes.has(parent)) parent = state.fullGraph.nodes.get(parent)?.parent ?? null;
   return parent;
 }
 
 function removedGroup(row) {
   if (!state.fullGraph.nodes.has(row)) return null;
+  // A deleted user message stays in the display graph as a tombstone, so it
+  // (and its deleted descendants) keep their original turn.
+  if (state.graph.nodes.has(row)) {
+    const owner = state.graph.owners.get(row);
+    if (owner !== undefined) return owner;
+    if (state.graph.groups.has(row)) return row;
+  }
   const turn = state.fullGraph.nodes.get(row).turn;
-  const ancestor = nearestSurvivingAncestor(row);
+  const ancestor = nearestVisibleAncestor(row);
   const owner = ancestor === null ? undefined : state.graph.owners.get(ancestor);
   if (owner !== undefined && state.graph.groups.get(owner)?.turn === turn) return owner;
   for (const [id, group] of state.graph.groups) if (group.turn === turn) return id;
@@ -334,17 +341,25 @@ function refreshGraph(prefer = state.cursor) {
   state.hiddenRows = new Set(state.removed);
   for (const i of state.edits.keys()) if (emptyAfterThinking(i)) state.hiddenRows.add(i);
   const graphLines = state.lastValid.map((entry, i) => isRemoved(i) ? state.original[i] ?? entry : entry);
-  state.graph = buildSessionGraph(graphLines, state.hiddenRows);
+  // Keep deleted user turns on the timeline as tombstones; the backend still
+  // stitches them out of the exported copy.
+  state.graph = buildSessionGraph(graphLines, state.hiddenRows, true);
   // The un-stitched graph keeps deleted records addressable so the editor can
   // still show them (greyed out) and tell which branch they belonged to.
   state.fullGraph = buildSessionGraph(state.lastValid);
   const active = pathTo(state.graph.active, state.graph);
-  state.cursor = state.graph.nodes.has(prefer) && !isRemoved(prefer) ? prefer :
-    priorPath.findLast(i => state.graph.nodes.has(i) && !isRemoved(i)) ??
-    active.find(i => state.graph.nodes.get(i).turn > 0) ?? state.graph.roots[0] ?? null;
-  const branchSurvives = state.browseLeaf !== null && state.graph.nodes.has(state.browseLeaf) && !isRemoved(state.browseLeaf);
+  const usable = i => state.graph.nodes.has(i) && (!isRemoved(i) || Boolean(state.graph.nodes.get(i).removed));
+  if (usable(prefer)) {
+    state.cursor = prefer;
+  } else {
+    const groupId = state.fullGraph.nodes.has(prefer) ? removedGroup(prefer) : null;
+    state.cursor = groupId !== null && state.graph.groups.has(groupId) ? groupEnd(state.graph.groups.get(groupId)) :
+      priorPath.findLast(usable) ??
+      active.find(i => state.graph.nodes.get(i).turn > 0) ?? state.graph.roots[0] ?? null;
+  }
+  const branchSurvives = state.browseLeaf !== null && usable(state.browseLeaf);
   if (!branchSurvives) {
-    const survivor = priorBranch.findLast(i => state.graph.nodes.has(i) && !isRemoved(i));
+    const survivor = priorBranch.findLast(usable);
     state.browseLeaf = survivor !== undefined ? leafUnder(survivor) : state.graph.active;
   }
   state.collapsed = new Set([...state.collapsed].filter(id => state.graph.groups.has(id)));

@@ -97,7 +97,16 @@ button.danger:hover:not(:disabled){border-color:#ffc0a4}
 .part.changed>summary b{color:var(--green)}
 .outline-row.changed>button{color:var(--green)}
 .outline-row.part-node.changed>button{color:var(--green)}
-.outline-row.removed>button{color:#aeb4bd}
-.outline-row.removed{opacity:.82}
-.outline-row.changed:not(.part-node)::before,.outline-row.removed::before{content:'';position:absolute;left:0;top:6px;bottom:6px;width:2px;border-radius:2px;background:currentColor;opacity:.7}
+.outline-row.removed>button{color:#8d949e;opacity:.62;text-decoration:line-through;text-decoration-thickness:1.5px;text-decoration-color:#7d848e;text-decoration-skip-ink:none}
+.outline-row.removed{opacity:.8}
+.outline-row.changed.removed>button{text-decoration-color:#7d848e}
+.outline-row.changed:not(.part-node)::before,.outline-row.changed.part-node::before{content:'';position:absolute;left:0;top:6px;bottom:6px;width:2px;border-radius:2px;background:var(--green);opacity:.85}
+.outline-row.removed:not(.changed)::before{content:'';position:absolute;left:0;top:6px;bottom:6px;width:2px;border-radius:2px;background:#7d848e;opacity:.7}
 .outline-row{position:relative}
+
+/* Timeline: green is the only state colour. A deleted user turn stays on the
+   rail, dimmer and green, with a strike through its label. */
+.rail .node.changed{color:var(--green)}
+.rail .node.removed-turn{color:#74a386;border-color:#43584a;background:#1b221d;opacity:.72;position:relative;overflow:hidden}
+.rail .node.removed-turn[aria-current=true]{color:#8fba9b;border-color:#6b8575;opacity:.86}
+.rail .node.removed-turn::after{content:'';position:absolute;left:7px;right:7px;top:50%;height:1.5px;border-radius:2px;background:currentColor;opacity:.75;transform:rotate(-14deg);pointer-events:none}

@@ -244,11 +244,13 @@ def exercise(page, url, path, rows, screenshots):
     page.locator('#select-turns').click()
     page.locator(f'#delete-items input[value="{rows["rightNext"]}"]').check()
     page.get_by_role('button', name='Delete in draft').click()
-    expect(group('leftNext')).to_have_count(0)
-    expect(group('rightNext')).to_have_count(0)
-    page.locator('#undo-removal').click()
     expect(group('leftNext')).to_be_visible()
     expect(group('rightNext')).to_be_visible()
+    expect(group('leftNext')).to_have_class(re.compile(r'\bremoved-turn\b'))
+    expect(group('rightNext')).to_have_class(re.compile(r'\bremoved-turn\b'))
+    page.locator('#undo-removal').click()
+    expect(group('leftNext')).not_to_have_class(re.compile(r'\bremoved-turn\b'))
+    expect(group('rightNext')).not_to_have_class(re.compile(r'\bremoved-turn\b'))
 
     # Raw edits may be repaired after a structural error; safe changes survive language changes.
     group('rightNext').click()
@@ -404,6 +406,30 @@ def edge_cases(browser, url, folder):
     page.locator('#delete-current-turn').click()
     expect(page.locator('#delete-count')).to_contain_text('3')
     page.locator('#cancel-delete').click()
+    check_errors(page, errors)
+
+    # Deleting a user message keeps its turn on the rail, dimmed green and struck through.
+    page, errors = fresh(turn_file)
+    page.locator('[data-group="3"]').click()
+    expect(page.locator('#round h2')).to_have_text('Turn 2')
+    page.locator('article[data-entry="3"]').get_by_role('button', name='Delete record').click()
+    page.get_by_role('button', name='Delete in draft').click()
+    node = page.locator('[data-group="3"]')
+    expect(node).to_be_visible()
+    expect(node).to_have_class(re.compile(r'\bchanged\b'))
+    expect(node).to_have_class(re.compile(r'\bremoved-turn\b'))
+    slash = page.evaluate("() => { const s = getComputedStyle(document.querySelector('[data-group=\"3\"]'), '::after'); return [s.content, s.transform]; }")
+    assert slash[0] not in ('none', 'normal', '') and slash[1] != 'none', slash
+    assert float(page.evaluate("() => getComputedStyle(document.querySelector('[data-group=\"3\"]')).opacity")) < 0.9
+    expect(page.locator('#round h2')).to_have_text('Turn 2')
+    expect(page.locator('article[data-entry="3"]')).to_have_class(re.compile(r'\bremoved\b'))
+    expect(page.locator('article[data-entry="4"]')).to_be_visible()
+    removed_outline = page.locator('#outline .outline-row.removed [data-jump-row="3"]')
+    expect(removed_outline).to_have_count(1)
+    assert 'line-through' in removed_outline.evaluate('el => getComputedStyle(el).textDecorationLine')
+    page.locator('article[data-entry="3"]').get_by_role('button', name='Cancel deletion').click()
+    expect(node).not_to_have_class(re.compile(r'\bremoved-turn\b'))
+    expect(page.locator('article[data-entry="3"]').get_by_role('button', name='Delete record')).to_have_count(1)
     check_errors(page, errors)
 
     # Restoring an auto-normalized reasoning-only row must keep its prior draft.
@@ -697,7 +723,8 @@ def motion_cases(browser, url, folder):
     before = started()
     fold.click()
     expect(page.locator('.rail-fresh')).to_have_count(1)
-    assert started() > before
+    assert page.evaluate("() => getComputedStyle(document.querySelector('.rail-fresh .tree-slot')).animationName") == 'motion-node'
+    page.wait_for_function('started => window.__started > started', arg=before)
     settled()
     positions = page.locator('.tree-slot').evaluate_all('nodes => nodes.map(n => n.getBoundingClientRect().toJSON())')
     for i, one in enumerate(positions):

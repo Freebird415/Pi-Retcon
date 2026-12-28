@@ -180,6 +180,34 @@ test('buildSessionGraph supplies a display root only for a header or multiple bo
   assert.equal(synthetic.active, 2);
 });
 
+test('buildSessionGraph keeps a deleted user turn as a tombstone when requested', () => {
+  const rows = [
+    header,
+    entry('first-user', null, 'user'),
+    entry('first-reply', 'first-user', 'assistant'),
+    entry('second-user', 'first-reply', 'user'),
+    entry('second-reply', 'second-user', 'assistant'),
+    entry('third-user', 'second-reply', 'user'),
+  ];
+  const graph = buildSessionGraph(rows, new Set([3, 5]), true);
+  assert.equal(graph.nodes.get(3).removed, true);
+  assert.equal(graph.nodes.get(3).parent, 2);
+  assert.equal(graph.nodes.has(5), true);
+  assert.equal(graph.nodes.get(5).removed, true);
+  assert.equal(graph.nodes.get(5).parent, 4);
+  assert.equal(graph.nodes.get(4).parent, 3);
+  assert.deepEqual([...graph.turns.values()].map(turn => [turn.number, turn.items]), [
+    [0, [0]], [1, [1, 2]], [2, [3, 4]], [3, [5]],
+  ]);
+  // Removed rows never become the active resume leaf.
+  assert.equal(graph.active, 4);
+  // Deleted non-user rows are still stitched away.
+  const stitched = buildSessionGraph(rows, new Set([2, 3]), true);
+  assert.equal(stitched.nodes.has(2), false);
+  assert.equal(stitched.nodes.has(3), true);
+  assert.equal(stitched.nodes.get(4).parent, 3);
+});
+
 test('layoutSessionGraph lays out the shared trunk once, with bounded widths and unique branch lanes', () => {
   const graph = buildSessionGraph(forkedEntries);
   const widths = new Map([[0, 60], [2, 75], [4, -8], [5, 500], [6, 52], [8, NaN]]);

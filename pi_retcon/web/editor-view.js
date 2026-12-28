@@ -56,9 +56,15 @@ function renderRail() {
   }).join('');
   const current = currentGroup()?.id;
   const removedIn = new Map();
+  const removedTurns = new Set();
   for (const row of state.hiddenRows) {
     const owner = removedGroup(row);
     if (owner !== null) removedIn.set(owner, (removedIn.get(owner) ?? 0) + 1);
+    const original = state.original[row];
+    if (original?.type === 'message' && original?.message?.role === 'user') {
+      const turn = state.fullGraph.nodes.get(row)?.turn;
+      if (turn !== undefined && state.graph.turns.has(turn)) removedTurns.add(turn);
+    }
   }
   const signature = `${layout.order.join(',')}|${layout.edges.map(edge => edge.join('>')).join(',')}`;
   const structural = state.railSignature !== signature;
@@ -67,8 +73,9 @@ function renderRail() {
     const group = graph.groups.get(id), box = layout.boxes.get(id), turn = graph.turns.get(group.turn);
     const name = group.turn ? `${String(turn.number).padStart(2,'0')}${id !== group.turn ? '·' : ''}` : t('设置');
     const folded = collapsed.has(id), hasChildren = group.children.length > 1 || folded;
+    const removedTurn = removedTurns.has(group.turn);
     return `<span class="tree-slot" style="left:${box.x + 8}px;top:${cy(box) - 15}px;width:${box.width}px;--i:${index}">
-      <button type="button" class="node${path.has(id) ? ' active-path' : ''}${group.items.some(i => state.edits.has(i)) || removedIn.has(id) ? ' changed' : ''}" data-group="${id}" aria-label="${esc(groupDescription(group))}" ${current === id ? 'aria-current="true"' : ''}><span class="node-label">${esc(name)}</span></button>
+      <button type="button" class="node${path.has(id) ? ' active-path' : ''}${group.items.some(i => state.edits.has(i)) || removedIn.has(id) || removedTurn ? ' changed' : ''}${removedTurn ? ' removed-turn' : ''}" data-group="${id}" aria-label="${esc(groupDescription(group))}" ${current === id ? 'aria-current="true"' : ''}><span class="node-label">${esc(name)}</span></button>
       ${hasChildren ? `<button type="button" class="tree-fold" data-fold-group="${id}" aria-expanded="${!folded}" aria-label="${esc(t(folded ? '展开分支' : '收起分支'))}">${folded ? '+' : '−'}</button>` : ''}</span>`;
   }).join('');
   rail.classList.toggle('rail-fresh', structural);
@@ -314,7 +321,7 @@ function renderOutline() {
   const children = new Map(), nearest = new Map(), visible = new Map();
   const removed = [...state.hiddenRows].filter(i => state.fullGraph.nodes.get(i)?.turn === group?.turn);
   const rowsInTurn = [...new Set([...(turn?.items ?? []), ...removed])].sort((a, b) => a - b);
-  const parentOf = i => isRemoved(i) ? nearestSurvivingAncestor(i) : state.graph.nodes.get(i).parent;
+  const parentOf = i => isRemoved(i) ? nearestVisibleAncestor(i) : state.graph.nodes.get(i).parent;
   for (const i of rowsInTurn) {
     const parent = nearest.get(parentOf(i)) ?? null;
     const parts = isRemoved(i) ? partsFor(state.entries[i]) : visibleParts(i);
