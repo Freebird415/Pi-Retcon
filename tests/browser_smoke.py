@@ -65,10 +65,27 @@ def exercise(page, url, path, rows, screenshots):
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     page.goto(url)
+    expect(page.get_by_role('heading', name='Workspaces', exact=True)).to_be_visible()
+    expect(page.locator('#desktop')).to_be_visible()
+    expect(page.locator('#mode-workspace')).to_have_attribute('aria-pressed', 'true')
+    page.locator('#file-list [data-workspace]').first.click()
+    expect(page.get_by_role('heading', name='Workspace conversations', exact=True)).to_be_visible()
+    expect(page.locator('#file-list [data-file]')).to_have_count(1)
+    page.locator('[data-workspaces]').click()
+    expect(page.get_by_role('heading', name='Workspaces', exact=True)).to_be_visible()
+    page.locator('#desktop').click()
+    expect(page.get_by_role('heading', name='Workspaces on Desktop', exact=True)).to_be_visible()
+    expect(page.locator('#file-list [data-workspace]')).to_have_count(0)
+    expect(page.locator('#no-files')).to_contain_text('No workspaces with conversations')
+    page.locator('#sessions').click()
+    expect(page.get_by_role('heading', name='Workspaces', exact=True)).to_be_visible()
+    page.locator('#mode-jsonl').click()
     expect(page.get_by_role('heading', name='Files', exact=True)).to_be_visible()
+    expect(page.locator('#desktop')).to_be_hidden()
     page.locator('#location').fill(str(path))
     page.locator('#location').press('Enter')
     expect(page.locator('#round h2')).to_have_text('Turn 1')
+    assert page.locator('#filter-panel').evaluate('el => el.open') is False
     expect(page.locator('#check-summary')).to_contain_text('No known conflicts')
     def group(name): return page.locator(f'[data-group="{rows[name]}"]')
     def record(name): return page.locator(f'article[data-entry="{rows[name]}"]')
@@ -98,6 +115,7 @@ def exercise(page, url, path, rows, screenshots):
     expect(record('leftResult')).to_have_count(0)
     # The outline shows alternate segments of the same logical turn.
     expect(page.locator(f'#outline [data-jump-row="{rows["leftResult"]}"]')).to_have_count(1)
+    page.locator('#filter-panel summary').click()
     page.locator('[data-kind="result"]').uncheck()
     expect(page.locator(f'#outline [data-jump-row="{rows["leftResult"]}"]')).to_have_count(0)
     left()
@@ -276,6 +294,8 @@ def edge_cases(browser, url, folder):
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
         page.goto(url)
+        page.locator('#mode-jsonl').click()
+        expect(page.get_by_role('heading', name='Files', exact=True)).to_be_visible()
         page.locator('#location').fill(str(path))
         page.locator('#location').press('Enter')
         expect(page.locator('#round h2')).to_be_visible()
@@ -344,6 +364,7 @@ def edge_cases(browser, url, folder):
 
     # A mixed raw record returns to filtered fields when a category is hidden.
     page, errors = fresh(mixed_file)
+    page.locator('#filter-panel summary').click()
     record = page.locator('article[data-entry="2"]')
     record.get_by_role('button', name='Edit JSON').click()
     expect(record.locator('textarea[data-raw]')).to_be_visible()
@@ -468,6 +489,8 @@ def edge_cases(browser, url, folder):
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     page.goto(url)
+    page.locator('#mode-jsonl').click()
+    expect(page.get_by_role('heading', name='Files', exact=True)).to_be_visible()
     page.locator('#location').fill(str(folder))
     page.locator('#location').press('Enter')
     expect(page.get_by_role('heading', name='Files', exact=True)).to_be_visible()
@@ -497,6 +520,9 @@ def main():
         path = root / 'source.jsonl'
         rows = fixture(path)
         server.ROOT = root
+        bucket = server.workspace_bucket(root)
+        bucket.mkdir()
+        (bucket / 'workspace-demo.jsonl').write_bytes(path.read_bytes())
         desktop = root / 'desktop'
         desktop.mkdir()
         previous_desktop = server.desktop_dir

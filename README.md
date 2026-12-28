@@ -16,6 +16,7 @@ Pi-Retcon is a local browser UI for [Pi](https://github.com/earendil-works/pi) s
 
 | Feature | What you can do |
 | --- | --- |
+| **Workspace library** | The editor opens in workspace mode by default: pick a workspace to list its Pi sessions. Switch to **JSONL path** to open a `.jsonl` file or folder directly. In workspace mode, **Desktop** filters to workspaces on your desktop; it is hidden in **JSONL path** mode. |
 | **Branches and outline** | Browse session branches on the horizontal timeline and jump to records or fields in the right-hand turn outline. The editor and outline share content filters; hiding content does not delete it. |
 | **Editing** | Edit stored system prompts and prompt sections where present, as well as user and assistant text. Open individual records as JSON for other fields. |
 | **Draft deletion** | Stage removal of a record, one or more turns, or thinking blocks (one block, a turn, or the whole session). Undo the latest deletion while **Undo deletion** is available. |
@@ -38,7 +39,7 @@ python -m pi_retcon
 
 The editor opens at `http://127.0.0.1:8765/`. To set another port or skip launching the browser: `python -m pi_retcon --port 9000 --no-open`.
 
-1. Open a file from the **Session library**, or paste the path to your own `.jsonl`.
+1. The editor starts in **Workspace** mode and lists known workspaces with Pi sessions. Open one to see its conversations, or switch to **JSONL path** to open a `.jsonl` file or browse folders. In workspace mode, **Desktop** filters to workspaces on your desktop; it is hidden in **JSONL path** mode.
 2. Edit a turn, then choose **Save as** (`Ctrl+S` / `⌘S`). **Save alongside source** keeps the original workspace and adds `_edited` to the filename. **Custom save** asks for the workspace first, then the destination and filename.
 3. Reopen the saved copy in Pi:
 

@@ -298,6 +298,97 @@ def inspect_merge(path_a, path_b):
     return {'findings': findings}
 
 
+def resolve_workspace(value):
+    if not isinstance(value, str) or not value.strip():
+        raise EditorError('请输入工作区路径。', 'Enter a workspace path.')
+    path = Path(value.strip()).expanduser()
+    if not path.is_absolute():
+        raise EditorError('请输入工作区的完整路径。', 'Enter the full path to a workspace.')
+    path = Path(os.path.abspath(path))
+    folder = workspace_bucket(path)
+    if not path.is_dir() and not folder.is_dir():
+        raise EditorError('找不到这个工作区，也没有对应的 Pi 会话。',
+                          'This workspace does not exist and has no Pi sessions.')
+    return path, folder
+
+
+def session_files(folder):
+    files = []
+    try:
+        items = folder.iterdir()
+    except OSError:
+        return files
+    for item in items:
+        try:
+            if item.is_file() and item.suffix.lower() == '.jsonl':
+                stat = item.stat()
+                files.append({'name': item.name, 'path': str(item), 'size': stat.st_size,
+                              'mtime': stat.st_mtime, 'preview': preview_of(item)})
+        except OSError:
+            continue
+    files.sort(key=lambda item: -item['mtime'])
+    return files
+
+
+def read_session_cwd(path):
+    try:
+        with path.open(encoding='utf-8-sig') as f:
+            for _ in range(3):
+                line = f.readline()
+                if not line:
+                    break
+                try:
+                    entry = drafts.parse_line(line)
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(entry, dict) and entry.get('type') == 'session':
+                    cwd = entry.get('cwd')
+                    return cwd if isinstance(cwd, str) and cwd.strip() else None
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def path_within(path, folder):
+    try:
+        target = os.path.normcase(os.path.abspath(str(path)))
+        parent = os.path.normcase(os.path.abspath(str(folder)))
+        return os.path.commonpath([target, parent]) == parent
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def workspace_entries(desktop_only=False):
+    try:
+        buckets = list(ROOT.iterdir()) if ROOT.is_dir() else []
+    except OSError:
+        return []
+    desktop = desktop_dir() if desktop_only else None
+    workspaces = []
+    for bucket in buckets:
+        try:
+            if not bucket.is_dir():
+                continue
+            files = session_files(bucket)
+            if not files:
+                continue
+            cwd = None
+            for item in files[:10]:
+                candidate = read_session_cwd(Path(item['path']))
+                if candidate and workspace_bucket(candidate) == bucket:
+                    cwd = candidate
+                    break
+            if not cwd or (desktop_only and not path_within(cwd, desktop)):
+                continue
+            workspaces.append({'path': cwd, 'folder': str(bucket),
+                               'name': Path(cwd).name or cwd, 'conversations': len(files),
+                               'mtime': files[0]['mtime'], 'preview': files[0]['preview']})
+        except OSError:
+            continue
+    workspaces.sort(key=lambda item: (-item['mtime'], item['name'].casefold()))
+    return workspaces
+
+
 def preview_of(path):
     try:
         with path.open(encoding='utf-8-sig') as f:
@@ -364,6 +455,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_body((WEB_ROOT / filename).read_bytes(), mime)
             if url.path == '/favicon.ico':
                 return self.send_body(b'', 'image/x-icon', 204)
+            if url.path == '/api/workspaces':
+                desktop_only = 'desktop' in q
+                return self.respond({'kind': 'workspaces', 'desktop': desktop_only,
+                                     'workspaces': workspace_entries(desktop_only)})
+            if url.path == '/api/workspace':
+                workspace, folder = resolve_workspace(q.get('path', [''])[0])
+                files = session_files(folder) if folder.is_dir() else []
+                return self.respond({'kind': 'workspace', 'workspace': str(workspace),
+                                     'folder': str(folder), 'exists': folder.is_dir(), 'files': files})
             if url.path == '/api/list':
                 folder = desktop_dir() if 'desktop' in q else Path(q.get('dir', [ROOT])[0]).expanduser().resolve()
                 dirs, files = [], []
