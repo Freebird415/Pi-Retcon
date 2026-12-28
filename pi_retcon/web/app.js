@@ -55,11 +55,9 @@ function applyOpenMode() {
   const workspace = openMode === 'workspace';
   $('mode-workspace').setAttribute('aria-pressed', String(workspace));
   $('mode-jsonl').setAttribute('aria-pressed', String(!workspace));
-  $('desktop').hidden = !workspace;
-  $('sessions').textContent = t(workspace ? '工作区库' : '会话库');
   const input = $('location');
-  input.placeholder = t(workspace ? '输入工作区路径' : '粘贴 JSONL 文件或目录路径');
-  input.setAttribute('aria-label', t(workspace ? '工作区路径' : '文件或目录路径'));
+  input.placeholder = t(workspace ? '输入工作区或目录路径' : '粘贴 JSONL 文件或目录路径');
+  input.setAttribute('aria-label', t(workspace ? '工作区或目录路径' : '文件或目录路径'));
 }
 
 async function switchOpenMode(mode) {
@@ -71,7 +69,7 @@ async function switchOpenMode(mode) {
   }
   openMode = mode;
   applyOpenMode();
-  if (mode === 'workspace') await browseWorkspaces(false, false, guard);
+  if (mode === 'workspace') await browseRecent(false, guard);
   else await browse('', false, guard);
 }
 
@@ -95,13 +93,13 @@ async function browse(query = '', prompt = true, guardOverride = null) {
   } catch (error) { if (request === navigation) notice(error.message); }
 }
 
-async function browseWorkspaces(desktop = false, prompt = true, guardOverride = null) {
+async function browseRecent(prompt = true, guardOverride = null) {
   if (prompt && !canLeave()) return;
   const guard = guardOverride !== null ? guardOverride : prompt ? draftGuardToken() : '';
   const request = ++navigation;
   notice();
   try {
-    const data = await api(`/api/workspaces${desktop ? '?desktop=1' : ''}`);
+    const data = await api('/api/recent');
     if (request !== navigation) return;
     if ((prompt || guardOverride !== null) && guard !== draftGuardToken() && !canLeave()) return;
     discardChecks(state);
@@ -109,10 +107,23 @@ async function browseWorkspaces(desktop = false, prompt = true, guardOverride = 
     libraryQuery = '';
     show('library');
     $('location').value = '';
-    libraryData = {...data, kind: 'workspaces'};
+    libraryData = {...data, kind: 'recent'};
     renderLibrary(libraryData);
     window.scrollTo(0, 0);
   } catch (error) { if (request === navigation) notice(error.message); }
+}
+
+async function openRecent() {
+  let guard = null;
+  if (!$('editor').hidden) {
+    if (!canLeave()) return;
+    guard = draftGuardToken();
+  }
+  if (openMode !== 'workspace') {
+    openMode = 'workspace';
+    applyOpenMode();
+  }
+  await browseRecent(false, guard);
 }
 
 async function openWorkspace(path, prompt = true, guardOverride = null) {
@@ -135,51 +146,66 @@ async function openWorkspace(path, prompt = true, guardOverride = null) {
 }
 
 function refreshLibrary(prompt = true) {
-  if (libraryData?.kind === 'workspaces') return browseWorkspaces(Boolean(libraryData.desktop), prompt);
+  if (libraryData?.kind === 'recent') return browseRecent(prompt);
   if (libraryData?.kind === 'workspace') return openWorkspace(libraryData.workspace, prompt);
   return browse(libraryQuery, prompt);
+}
+
+function openLibraryPicker() {
+  if (typeof openFolderPicker !== 'function') return;
+  let initial = '';
+  if (libraryData?.kind === 'workspace' && libraryData.dir_exists) initial = libraryData.workspace;
+  else if (libraryData?.kind === 'jsonl' && libraryData.dir_exists) initial = libraryData.dir;
+  openFolderPicker(null, initial, path => {
+    if (openMode === 'workspace') openWorkspace(path, false);
+    else browse('?dir=' + encodeURIComponent(path), false);
+  });
 }
 
 function renderLibrary(data, preserve = false) {
   const filter = preserve ? $('filter')?.value : '';
   const previous = preserve && $('merge-form') ? [$('merge-a').value, $('merge-b').value, $('merge-form').closest('details').open] : null;
-  const workspaceHome = data.kind === 'workspaces';
+  const recent = data.kind === 'recent';
   const singleWorkspace = data.kind === 'workspace';
   const timeOf = mtime => mtime ? new Date(mtime * 1000).toLocaleString(document.documentElement.lang, {hour12:false}) : '';
   const sessionRows = files => files.map(file => {
     const time = timeOf(file.mtime);
-    return `<li><button class="file" data-file="${esc(file.path)}"><span class="file-code" aria-hidden="true">JSONL</span><span><strong>${esc(file.preview || file.name)}</strong><small>${esc(file.preview ? file.name : t('无用户消息'))}</small></span><small>${esc(time)} · ${sizeText(file.size)}</small></button></li>`;
+    return `<li><button class="file" data-file="${esc(file.path)}"><span class="file-code" aria-hidden="true">JSONL</span><span><strong>${esc(file.preview || file.name)}</strong><small class="path" title="${esc(file.path)}">${esc(file.path)}</small></span><small>${esc(time)} · ${sizeText(file.size)}</small></button></li>`;
   }).join('');
-  const dirRows = dirs => dirs.map(dir => `<li><button class="file" data-dir="${esc(dir.path)}"><span class="file-code" aria-hidden="true">DIR</span><strong>${esc(dir.name)}</strong></button></li>`).join('');
+  const dirRows = (dirs, attr = 'dir') => dirs.map(dir => `<li><button class="file" data-${attr}="${esc(dir.path)}"><span class="file-code" aria-hidden="true">DIR</span><strong>${esc(dir.name)}</strong></button></li>`).join('');
   const mergeForm = (files, options) => files.length > 1 ? `<details><summary>${t('合并两个会话')}</summary><form id="merge-form" class="lineup split">
       <label>${t('前段')} <select id="merge-a">${options}</select></label><label>${t('后段')} <select id="merge-b">${options}</select></label><button class="primary">${t('合并到桌面')}</button></form></details>` : '';
-  if (workspaceHome) {
-    const workspaces = data.workspaces.map(ws => `<li><button class="file" data-workspace="${esc(ws.path)}"><span class="file-code" aria-hidden="true">DIR</span><span><strong>${esc(ws.name)}</strong><small>${esc(ws.path)}</small></span><small>${esc(t('{n} 个会话', {n:ws.conversations}))}${ws.mtime ? ` · ${esc(timeOf(ws.mtime))}` : ''}</small></button></li>`).join('');
-    const empty = data.workspaces.length ? t('这里找不到匹配的文件或目录。') : t(data.desktop ? '桌面上还没有找到带会话的工作区。' : '还没有找到带会话的工作区。');
-    $('library').innerHTML = `<h2>${t(data.desktop ? '桌面的工作区' : '工作区列表')}</h2><div class="lineup library-tools">
-      <input type="search" id="filter" aria-label="${t('筛选工作区')}" placeholder="${t('筛选工作区')}">
-      <small>${t('{n} 个工作区', {n:data.workspaces.length})}</small></div>
-      <p id="no-files" class="dim">${esc(empty)}</p>
-      <ul class="files" id="file-list">${workspaces}</ul>`;
+  const pickerButton = `<button type="button" class="quiet" data-pick-directory>${t('选择目录')}</button>`;
+  const options = files => files.map(file => `<option value="${esc(file.path)}">${esc(file.preview ? `${file.preview} · ${file.name}` : file.name)}</option>`).join('');
+  if (recent) {
+    const files = data.files || [];
+    $('library').innerHTML = `<h2>${t('最新对话')}</h2><div class="lineup library-tools">
+      ${pickerButton}
+      <small>${t('{n} 个会话', {n:files.length})}</small></div>
+      <p id="no-files" class="dim">${t('还没有 Pi 会话。')}</p>
+      <ul class="files" id="file-list">${sessionRows(files)}</ul>`;
+  } else if (singleWorkspace) {
+    const files = data.files || [], dirs = data.dirs || [];
+    const rows = dirRows(dirs, 'workspace') + sessionRows(files);
+    $('library').innerHTML = `<h2>${t('目录')}</h2><div class="lineup library-tools">
+      ${data.parent ? `<button type="button" data-workspace="${esc(data.parent)}">${t('‹ 上一级')}</button>` : ''}
+      ${pickerButton}
+      <small>${t('{n} 个目录 · {m} 个会话', {n:dirs.length, m:files.length})}</small></div>
+      <p class="workspace-caption mono dim">${esc(data.workspace)}</p>
+      <p id="no-files" class="dim">${t('这里没有子目录或 Pi 会话。')}</p>
+      <ul class="files" id="file-list">${rows}</ul>
+      ${mergeForm(files, options(files))}`;
   } else {
     const files = data.files || [], dirs = data.dirs || [];
     const rows = sessionRows(files) + dirRows(dirs);
-    const options = files.map(file => `<option value="${esc(file.path)}">${esc(file.preview ? `${file.preview} · ${file.name}` : file.name)}</option>`).join('');
-    const heading = singleWorkspace ? t('工作区会话') : t('文件');
-    const back = singleWorkspace
-      ? `<button type="button" data-workspaces>${t('‹ 工作区列表')}</button>`
-      : data.parent ? `<button type="button" data-dir="${esc(data.parent)}">${t('‹ 上一级')}</button>` : '';
-    const counts = singleWorkspace ? t('{n} 个会话', {n:files.length}) : t('{n} 个会话 · {m} 个目录', {n:files.length, m:dirs.length});
-    const empty = singleWorkspace && !files.length ? t('这个工作区还没有 Pi 会话。') : t('这里找不到匹配的文件或目录。');
-    const caption = singleWorkspace ? `<p class="workspace-caption mono dim">${esc(data.workspace)}</p>` : '';
-    $('library').innerHTML = `<h2>${heading}</h2><div class="lineup library-tools">
-      ${back}
+    $('library').innerHTML = `<h2>${t('文件')}</h2><div class="lineup library-tools">
+      ${data.parent ? `<button type="button" data-dir="${esc(data.parent)}">${t('‹ 上一级')}</button>` : ''}
+      ${pickerButton}
       <input type="search" id="filter" aria-label="${t('筛选文件')}" placeholder="${t('筛选当前目录')}">
-      <small>${counts}</small></div>
-      ${caption}
-      <p id="no-files" class="dim">${empty}</p>
+      <small>${t('{n} 个会话 · {m} 个目录', {n:files.length, m:dirs.length})}</small></div>
+      <p id="no-files" class="dim">${t('这里找不到匹配的文件或目录。')}</p>
       <ul class="files" id="file-list">${rows}</ul>
-      ${mergeForm(files, options)}`;
+      ${mergeForm(files, options(files))}`;
   }
   const search = $('filter');
   function filterList() {
@@ -191,14 +217,23 @@ function renderLibrary(data, preserve = false) {
     }
     $('no-files').hidden = matches > 0;
   }
-  search.value = filter || '';
-  filterList();
-  search.addEventListener('input', filterList);
+  if (search) {
+    search.value = filter || '';
+    filterList();
+    search.addEventListener('input', filterList);
+  } else {
+    $('no-files').hidden = $('file-list').children.length > 0;
+  }
   if ($('merge-form')) {
     if (previous) {
       [$('merge-a').value, $('merge-b').value, $('merge-form').closest('details').open] = previous;
     } else $('merge-b').selectedIndex = 1;
     $('merge-form').addEventListener('submit', merge);
+  }
+  const heading = $('library').querySelector('h2');
+  if (heading) {
+    heading.tabIndex = -1;
+    if (!document.activeElement || document.activeElement === document.body) heading.focus({preventScroll:true});
   }
 }
 
@@ -727,7 +762,7 @@ $('library').addEventListener('click', event => {
   if (button?.dataset.file) openFile(button.dataset.file);
   if (button?.dataset.dir) browse('?dir=' + encodeURIComponent(button.dataset.dir));
   if (button?.dataset.workspace) openWorkspace(button.dataset.workspace);
-  if (button && 'workspaces' in button.dataset) browseWorkspaces(false);
+  if (button && 'pickDirectory' in button.dataset) openLibraryPicker();
 });
 $('round').addEventListener('input', editEntry);
 $('round').addEventListener('click', clickRound);
@@ -815,8 +850,7 @@ $('delete-items').addEventListener('change', updateRemovalCount);
 $('delete-select-all').onclick = () => { $('delete-items').querySelectorAll('input').forEach(box => { box.checked = true; }); updateRemovalCount(); };
 $('delete-select-none').onclick = () => { $('delete-items').querySelectorAll('input').forEach(box => { box.checked = false; }); updateRemovalCount(); };
 $('cancel-delete').onclick = () => $('delete-dialog').close();
-$('sessions').onclick = () => openMode === 'workspace' ? browseWorkspaces(false) : browse();
-$('desktop').onclick = () => { if (openMode === 'workspace') browseWorkspaces(true); };
+$('sessions').onclick = openRecent;
 $('back').onclick = () => refreshLibrary();
 $('mode-workspace').onclick = () => switchOpenMode('workspace');
 $('mode-jsonl').onclick = () => switchOpenMode('jsonl');
@@ -868,4 +902,4 @@ new ResizeObserver(entries => {
 }).observe(document.querySelector('.mast'));
 applyLanguage();
 applyOpenMode();
-browseWorkspaces(false, false);
+browseRecent(false);

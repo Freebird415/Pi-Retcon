@@ -7,6 +7,7 @@
 <style>
   :root{color-scheme:dark;--base:#17191c;--panel:#202328;--ink:#f0eee8;--dim:#adb3bc;--line:#3b414b;--grey:#a1a8b2;--accent:#ecd9aa;--green:#95d9a8;--warn:#f0bc82;--mono:Consolas,"Microsoft YaHei UI",monospace;font:15px/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif}
   *{box-sizing:border-box} [hidden]{display:none!important}
+  html{overflow-y:scroll;scrollbar-gutter:stable}
   body{margin:0;background:var(--base);color:var(--ink)}
   button,input,select,textarea{font:inherit;color:inherit}
   button,input,select{border:1px solid var(--line);border-radius:6px;background:var(--panel);padding:.4rem .68rem;min-height:35px}
@@ -75,8 +76,8 @@
     <button type="button" id="mode-workspace" aria-pressed="true" data-i18n="工作区">工作区</button>
     <button type="button" id="mode-jsonl" aria-pressed="false" data-i18n="JSONL 路径">JSONL 路径</button>
   </div>
-  <form id="open-form"><input id="location" placeholder="输入工作区路径"><button data-i18n="打开">打开</button></form>
-  <button type="button" class="quiet" id="sessions">会话库</button><button type="button" class="quiet" id="desktop" data-i18n="桌面">桌面</button>
+  <form id="open-form"><input id="location" placeholder="输入工作区或目录路径"><button data-i18n="打开">打开</button></form>
+  <button type="button" class="quiet" id="sessions" data-i18n="最新对话">最新对话</button>
   <select id="language" data-i18n-label="界面语言"><option value="zh" lang="zh-CN">中文</option><option value="en" lang="en">English</option></select>
 </div></header>
 <div id="notice" class="wrap error" role="alert"></div>
@@ -85,7 +86,7 @@
   <section id="editor" hidden>
     <div class="mast"><div class="wrap" id="mast-inner">
       <div class="heading">
-        <button id="back" class="quiet" data-i18n-label="返回文件列表" data-i18n="‹ 文件">‹ 文件</button>
+        <button id="back" class="quiet" data-i18n-label="返回列表" data-i18n="‹ 返回">‹ 返回</button>
         <div class="file-caption"><h2 id="file-name" class="ellipsis"></h2></div>
         <button id="split" data-i18n="拆分">拆分</button><button id="save" class="primary" data-i18n="另存为">另存为</button>
       </div>

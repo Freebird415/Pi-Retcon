@@ -16,7 +16,7 @@ Pi-Retcon is a local browser UI for [Pi](https://github.com/earendil-works/pi) s
 
 | Feature | What you can do |
 | --- | --- |
-| **Workspace library** | The editor opens in workspace mode by default: pick a workspace to list its Pi sessions. Switch to **JSONL path** to open a `.jsonl` file or folder directly. In workspace mode, **Desktop** filters to workspaces on your desktop; it is hidden in **JSONL path** mode. |
+| **Latest conversations and folders** | The editor opens on a newest-first list of Pi conversations, showing each file’s full path. Pick a folder to browse that workspace’s folders and sessions, with a **Parent folder** button for navigation. Switch to **JSONL path** to open a `.jsonl` file or browse any folder directly. |
 | **Branches and outline** | Browse session branches on the horizontal timeline and jump to records or fields in the right-hand turn outline. The editor and outline share content filters; hiding content does not delete it. |
 | **Editing** | Edit stored system prompts and prompt sections where present, as well as user and assistant text. Open individual records as JSON for other fields. |
 | **Draft deletion** | Stage removal of a record, one or more turns, or thinking blocks (one block, a turn, or the whole session). Undo the latest deletion while **Undo deletion** is available. |
@@ -29,7 +29,7 @@ Pi-Retcon is a local browser UI for [Pi](https://github.com/earendil-works/pi) s
 
 Requires **Python 3.11+** and a recent browser. No `pip` or `npm` dependencies. Pi is required only if you want to reopen the copy in Pi.
 
-**Windows users can skip Python entirely:** download `Pi-Retcon.exe` from [Releases](https://github.com/Freebird415/Pi-Retcon/releases), double-click it, and the editor opens in the browser. Or run from source — clone [Freebird415/Pi-Retcon](https://github.com/Freebird415/Pi-Retcon) or download the repository as a ZIP, then double-click `start.bat` on **Windows**, or run:
+**Windows users can skip Python entirely:** download `Pi-Retcon.exe` from [Releases](https://github.com/Freebird415/Pi-Retcon/releases), double-click it, and the editor opens in the browser without leaving a terminal window open. Or run from source — clone [Freebird415/Pi-Retcon](https://github.com/Freebird415/Pi-Retcon) or download the repository as a ZIP, then double-click `start.bat` on **Windows** (it also launches in the background), or run:
 
 ```sh
 git clone https://github.com/Freebird415/Pi-Retcon.git
@@ -39,7 +39,7 @@ python -m pi_retcon
 
 The editor opens at `http://127.0.0.1:8765/`. To set another port or skip launching the browser: `python -m pi_retcon --port 9000 --no-open`.
 
-1. The editor starts in **Workspace** mode and lists known workspaces with Pi sessions. Open one to see its conversations, or switch to **JSONL path** to open a `.jsonl` file or browse folders. In workspace mode, **Desktop** filters to workspaces on your desktop; it is hidden in **JSONL path** mode.
+1. The editor starts on **Recent conversations**, newest first, with the full path shown under each conversation. Click **Choose folder** to pick a directory, or enter a workspace/folder path above; enter a folder to see its subfolders and sessions. **Parent folder** goes up one level. Switch to **JSONL path** to open a `.jsonl` file or browse any folder directly. The filter panel in the editor starts collapsed.
 2. Edit a turn, then choose **Save as** (`Ctrl+S` / `⌘S`). **Save alongside source** keeps the original workspace and adds `_edited` to the filename. **Custom save** asks for the workspace first, then the destination and filename.
 3. Reopen the saved copy in Pi:
 

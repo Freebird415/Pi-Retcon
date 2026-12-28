@@ -9,6 +9,7 @@ import sys
 import threading
 import uuid
 import webbrowser
+from functools import lru_cache
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
@@ -306,6 +307,14 @@ def resolve_workspace(value):
         raise EditorError('请输入工作区的完整路径。', 'Enter the full path to a workspace.')
     path = Path(os.path.abspath(path))
     folder = workspace_bucket(path)
+    if not folder.is_dir():
+        # Pi records the physical cwd; allow opening a workspace through a symlinked path.
+        try:
+            resolved = path.resolve(strict=False)
+            if resolved != path and workspace_bucket(resolved).is_dir():
+                folder = workspace_bucket(resolved)
+        except (OSError, RuntimeError):
+            pass
     if not path.is_dir() and not folder.is_dir():
         raise EditorError('找不到这个工作区，也没有对应的 Pi 会话。',
                           'This workspace does not exist and has no Pi sessions.')
@@ -330,82 +339,54 @@ def session_files(folder):
     return files
 
 
-def read_session_cwd(path):
-    try:
-        with path.open(encoding='utf-8-sig') as f:
-            for _ in range(3):
-                line = f.readline()
-                if not line:
-                    break
-                try:
-                    entry = drafts.parse_line(line)
-                except (ValueError, RecursionError):
-                    continue
-                if isinstance(entry, dict) and entry.get('type') == 'session':
-                    cwd = entry.get('cwd')
-                    return cwd if isinstance(cwd, str) and cwd.strip() else None
-    except (OSError, ValueError):
-        pass
-    return None
-
-
-def path_within(path, folder):
-    try:
-        target = os.path.normcase(os.path.abspath(str(path)))
-        parent = os.path.normcase(os.path.abspath(str(folder)))
-        return os.path.commonpath([target, parent]) == parent
-    except (OSError, TypeError, ValueError):
-        return False
-
-
-def workspace_entries(desktop_only=False):
-    try:
-        buckets = list(ROOT.iterdir()) if ROOT.is_dir() else []
-    except OSError:
+def recent_sessions():
+    """All JSONL files under Pi session buckets, newest first (plus root files)."""
+    if not ROOT.is_dir():
         return []
-    desktop = desktop_dir() if desktop_only else None
-    workspaces = []
-    for bucket in buckets:
+    files = session_files(ROOT)
+    try:
+        entries = list(ROOT.iterdir())
+    except OSError:
+        entries = []
+    for entry in entries:
         try:
-            if not bucket.is_dir():
-                continue
-            files = session_files(bucket)
-            if not files:
-                continue
-            cwd = None
-            for item in files[:10]:
-                candidate = read_session_cwd(Path(item['path']))
-                if candidate and workspace_bucket(candidate) == bucket:
-                    cwd = candidate
-                    break
-            if not cwd or (desktop_only and not path_within(cwd, desktop)):
-                continue
-            workspaces.append({'path': cwd, 'folder': str(bucket),
-                               'name': Path(cwd).name or cwd, 'conversations': len(files),
-                               'mtime': files[0]['mtime'], 'preview': files[0]['preview']})
+            if entry.is_dir():
+                files.extend(session_files(entry))
         except OSError:
             continue
-    workspaces.sort(key=lambda item: (-item['mtime'], item['name'].casefold()))
-    return workspaces
+    unique = {item['path']: item for item in files}
+    return sorted(unique.values(), key=lambda item: -item['mtime'])
+
+
+@lru_cache(maxsize=4096)
+def _preview_cached(path, mtime_ns, size):
+    try:
+        with open(path, 'rb') as f:
+            # Bound listing work: a single oversized JSONL line must not pull the
+            # whole file into memory just to show a conversation preview.
+            raw = f.read(256 * 1024)
+        # JSONL records end at LF. str.splitlines() would also split legal
+        # U+2028/U+2029/U+0085 characters inside a JSON string.
+        for line in raw.split(b'\n')[:200]:
+            try:
+                e = json.loads(line.decode('utf-8-sig', errors='ignore'))
+            except ValueError:
+                continue
+            if isinstance(e, dict) and e.get('type') == 'message' and e.get('message', {}).get('role') == 'user':
+                content = e['message'].get('content')
+                text = content if isinstance(content, str) else ' '.join(str(b.get('text', '')) for b in (content or []) if isinstance(b, dict))
+                return ' '.join(text[:400].split())[:80]
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    return ''
 
 
 def preview_of(path):
     try:
-        with path.open(encoding='utf-8-sig') as f:
-            for i, line in enumerate(f):
-                if i >= 200:
-                    break
-                try:
-                    e = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(e, dict) and e.get('type') == 'message' and e.get('message', {}).get('role') == 'user':
-                    content = e['message'].get('content')
-                    text = content if isinstance(content, str) else ' '.join(str(b.get('text', '')) for b in (content or []) if isinstance(b, dict))
-                    return ' '.join(text[:400].split())[:80]
-    except (OSError, ValueError, AttributeError, TypeError):
-        pass
-    return ''
+        stat = path.stat()
+    except OSError:
+        return ''
+    return _preview_cached(str(path), stat.st_mtime_ns, stat.st_size)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -455,17 +436,27 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_body((WEB_ROOT / filename).read_bytes(), mime)
             if url.path == '/favicon.ico':
                 return self.send_body(b'', 'image/x-icon', 204)
-            if url.path == '/api/workspaces':
-                desktop_only = 'desktop' in q
-                return self.respond({'kind': 'workspaces', 'desktop': desktop_only,
-                                     'workspaces': workspace_entries(desktop_only)})
+            if url.path == '/api/recent':
+                return self.respond({'kind': 'recent', 'files': recent_sessions()})
             if url.path == '/api/workspace':
                 workspace, folder = resolve_workspace(q.get('path', [''])[0])
                 files = session_files(folder) if folder.is_dir() else []
+                dirs = []
+                if workspace.is_dir():
+                    try:
+                        dirs = [{'name': item.name, 'path': str(item)}
+                                for item in workspace.iterdir() if item.is_dir()]
+                    except OSError:
+                        dirs = []
+                    dirs.sort(key=lambda item: item['name'].casefold())
+                parent = workspace.parent
                 return self.respond({'kind': 'workspace', 'workspace': str(workspace),
-                                     'folder': str(folder), 'exists': folder.is_dir(), 'files': files})
+                                     'parent': str(parent) if parent != workspace else None,
+                                     'folder': str(folder), 'exists': folder.is_dir(),
+                                     'dir_exists': workspace.is_dir(),
+                                     'files': files, 'dirs': dirs})
             if url.path == '/api/list':
-                folder = desktop_dir() if 'desktop' in q else Path(q.get('dir', [ROOT])[0]).expanduser().resolve()
+                folder = Path(q.get('dir', [ROOT])[0]).expanduser().resolve()
                 dirs, files = [], []
                 items = () if not q and not folder.exists() else folder.iterdir()
                 for item in items:
@@ -476,7 +467,8 @@ class Handler(BaseHTTPRequestHandler):
                         files.append({'name': item.name, 'path': str(item), 'size': stat.st_size, 'mtime': stat.st_mtime, 'preview': preview_of(item)})
                 dirs.sort(key=lambda item: item['name'].casefold())
                 files.sort(key=lambda item: -item['mtime'])
-                return self.respond({'dir': str(folder), 'parent': str(folder.parent) if folder.parent != folder else None, 'dirs': dirs, 'files': files})
+                return self.respond({'dir': str(folder), 'parent': str(folder.parent) if folder.parent != folder else None,
+                                     'dir_exists': folder.is_dir(), 'dirs': dirs, 'files': files})
             if url.path == '/api/folders':
                 folder = existing_folder(q.get('path', [str(Path.home())])[0])
                 result = {'path': str(folder), 'default_dir': str(workspace_bucket(folder))}
@@ -551,13 +543,20 @@ def bind_server(port, attempts=20):
 
 
 def main():
+    # PyInstaller --windowed and pythonw provide no stdio streams; argparse and
+    # startup diagnostics expect writable objects even when output is discarded.
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, 'w', encoding='utf-8')
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, 'w', encoding='utf-8')
     parser = argparse.ArgumentParser(prog='python -m pi_retcon', description=__doc__)
     parser.add_argument('--port', default=8765, type=int)
     parser.add_argument('--no-open', action='store_true')
     args = parser.parse_args()
     with bind_server(args.port) as server:
         url = f'http://127.0.0.1:{server.server_port}'
-        print(f'Pi-Retcon: {url}', flush=True)
+        if sys.stdout is not None:
+            print(f'Pi-Retcon: {url}', flush=True)
         if not args.no_open:
             threading.Timer(0.3, webbrowser.open, args=(url,)).start()
         try:

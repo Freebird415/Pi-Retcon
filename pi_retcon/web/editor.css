@@ -1,5 +1,7 @@
 .sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 #editor .wrap{width:min(1420px,100%)}
+.file>span{min-width:0}
+.file small.path{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;font-family:var(--mono);font-size:.72rem;line-height:1.35;color:var(--dim)}
 .mode-switch{display:flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
 .mode-switch button{border:0;border-radius:0;background:transparent;padding:.35rem .62rem;font-size:.82rem;min-height:35px}
 .mode-switch button+button{border-left:1px solid var(--line)}
@@ -57,4 +59,3 @@ button.danger:hover:not(:disabled){border-color:#ffc0a4}
 #save-checks details,#split-checks details,#merge-checks details{margin-top:.45rem;border:1px solid var(--line);border-radius:6px;padding:.3rem .55rem}
 @media(max-width:820px){.editor-layout{grid-template-columns:minmax(0,1fr);grid-template-areas:'outline' 'work';gap:.2rem}.outline-area{position:static;padding-top:.55rem}#outline{max-height:210px}.rail-scroll{max-height:124px}}
 @media(max-width:550px){.rail-scroll{max-height:106px}.branch-status{font-size:.7rem}.editor-tools{padding-top:.4rem}}
-CSS

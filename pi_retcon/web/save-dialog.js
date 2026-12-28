@@ -5,6 +5,7 @@ let workspaceRequest = 0;
 let editedFolder = false;
 let pickerTarget = '';
 let pickerFolder = null;
+let pickerCallback = null;
 let folderRequest = 0;
 let saveLeaf = null;
 let saveRequest = 0;
@@ -170,11 +171,12 @@ async function browseFolders(path) {
   }
 }
 
-function openFolderPicker(target) {
+function openFolderPicker(target, initialPath = null, onPick = null) {
   pickerTarget = target;
+  pickerCallback = onPick;
   pickerFolder = null;
-  const path = pathInput(target) || pickedWorkspace?.path || saveSession?.folder || '';
-  $('folders-title').textContent = t(target === 'workspace' ? '选择工作区' : '选择保存目录');
+  const path = initialPath || (target ? pathInput(target) || pickedWorkspace?.path || saveSession?.folder || '' : '');
+  $('folders-title').textContent = t(onPick ? '选择目录' : target === 'workspace' ? '选择工作区' : '选择保存目录');
   $('folder-path').value = path;
   $('folder-list').replaceChildren();
   $('folders-dialog').showModal();
@@ -201,17 +203,24 @@ $('cancel-save').onclick = () => $('save-dialog').close();
 $('save-dialog').addEventListener('cancel', event => { if (saveSession?.saving) event.preventDefault(); });
 $('save-dialog').addEventListener('close', () => { workspaceRequest++; saveRequest++; saveSession = null; saveReport = null; });
 $('folder-form').addEventListener('submit', event => { event.preventDefault(); browseFolders(pathInput('folder-path')); });
-$('folder-path').addEventListener('input', () => { $('pick-folder').disabled = pathInput('folder-path') !== pickerFolder; });
+$('folder-path').addEventListener('input', () => { pickerFolder = null; folderRequest++; $('pick-folder').disabled = true; });
 $('folder-list').addEventListener('click', event => {
   const path = event.target.closest('button')?.dataset.pickDir;
   if (path) browseFolders(path);
 });
 $('pick-folder').onclick = () => {
   if (!pickerFolder) return;
+  if (pickerCallback) {
+    const callback = pickerCallback;
+    const chosen = pickerFolder;
+    $('folders-dialog').close();
+    callback(chosen);
+    return;
+  }
   $(pickerTarget).value = pickerFolder;
   $('folders-dialog').close();
   if (pickerTarget === 'workspace') confirmWorkspace();
   else { editedFolder = true; updateSaveOptions(); }
 };
 $('cancel-folder').onclick = () => $('folders-dialog').close();
-$('folders-dialog').addEventListener('close', () => { folderRequest++; });
+$('folders-dialog').addEventListener('close', () => { folderRequest++; pickerCallback = null; pickerTarget = ''; });

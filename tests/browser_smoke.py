@@ -65,23 +65,58 @@ def exercise(page, url, path, rows, screenshots):
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     page.goto(url)
-    expect(page.get_by_role('heading', name='Workspaces', exact=True)).to_be_visible()
-    expect(page.locator('#desktop')).to_be_visible()
+    expect(page.get_by_role('heading', name='Recent conversations', exact=True)).to_be_visible()
+    expect(page.locator('#desktop')).to_have_count(0)
+    expect(page.get_by_role('button', name='Recent conversations', exact=True)).to_be_visible()
     expect(page.locator('#mode-workspace')).to_have_attribute('aria-pressed', 'true')
-    page.locator('#file-list [data-workspace]').first.click()
-    expect(page.get_by_role('heading', name='Workspace conversations', exact=True)).to_be_visible()
+    expect(page.locator('#file-list [data-file]')).to_have_count(2)
+    # Recent conversations are ordered newest first and show full paths.
+    recent_rows = page.locator('#file-list [data-file]')
+    expect(recent_rows.nth(0)).to_have_attribute('data-file', str(server.workspace_bucket(path.parent) / 'workspace-demo.jsonl'))
+    expect(recent_rows.nth(0).locator('.path')).to_contain_text('workspace-demo.jsonl')
+    expect(recent_rows.nth(1)).to_have_attribute('data-file', str(path))
+    expect(recent_rows.nth(1).locator('.path')).to_have_text(str(path))
+    assert page.evaluate('() => getComputedStyle(document.documentElement).overflowY') == 'scroll'
+    x_before = page.locator('.appbar h1').bounding_box()['x']
+    # The workspace/JSONL toolbar's old filter input is now a folder picker.
+    expect(page.locator('#library #filter')).to_have_count(0)
+    page.locator('[data-pick-directory]').click()
+    expect(page.locator('#folders-dialog')).to_be_visible()
+    page.locator('#folder-path').fill(str(path.parent))
+    page.locator('#folder-path').press('Enter')
+    expect(page.locator('#pick-folder')).to_be_enabled()
+    page.locator('#pick-folder').click()
+    expect(page.locator('#folders-dialog')).to_be_hidden()
+    expect(page.get_by_role('heading', name='Folder', exact=True)).to_be_visible()
+    expect(page.locator('.workspace-caption')).to_have_text(str(path.parent))
+    expect(page.locator('[data-workspaces]')).to_have_count(0)
+    assert page.evaluate('() => document.activeElement?.tagName') == 'H2'
+    assert abs(page.locator('.appbar h1').bounding_box()['x'] - x_before) < 0.5
     expect(page.locator('#file-list [data-file]')).to_have_count(1)
-    page.locator('[data-workspaces]').click()
-    expect(page.get_by_role('heading', name='Workspaces', exact=True)).to_be_visible()
-    page.locator('#desktop').click()
-    expect(page.get_by_role('heading', name='Workspaces on Desktop', exact=True)).to_be_visible()
-    expect(page.locator('#file-list [data-workspace]')).to_have_count(0)
-    expect(page.locator('#no-files')).to_contain_text('No workspaces with conversations')
-    page.locator('#sessions').click()
-    expect(page.get_by_role('heading', name='Workspaces', exact=True)).to_be_visible()
+    # Clicking a folder enters its workspace directory; only Parent folder remains.
+    child = path.parent / 'desktop'
+    page.locator('#file-list [data-workspace]', has_text='desktop').click()
+    expect(page.get_by_role('heading', name='Folder', exact=True)).to_be_visible()
+    expect(page.locator('.workspace-caption')).to_have_text(str(child))
+    assert abs(page.locator('.appbar h1').bounding_box()['x'] - x_before) < 0.5
+    expect(page.locator('#file-list [data-file]')).to_have_count(0)
+    assert page.evaluate('() => document.activeElement?.tagName') == 'H2'
+    page.locator('.library-tools [data-workspace]').click()
+    expect(page.locator('.workspace-caption')).to_have_text(str(path.parent))
+    page.get_by_role('button', name='Recent conversations', exact=True).click()
+    expect(page.get_by_role('heading', name='Recent conversations', exact=True)).to_be_visible()
+    assert abs(page.locator('.appbar h1').bounding_box()['x'] - x_before) < 0.5
     page.locator('#mode-jsonl').click()
     expect(page.get_by_role('heading', name='Files', exact=True)).to_be_visible()
-    expect(page.locator('#desktop')).to_be_hidden()
+    expect(page.locator('#desktop')).to_have_count(0)
+    expect(page.locator('#file-list [data-file] .path').first).to_contain_text(str(path.parent))
+    page.locator('#file-list [data-dir]', has_text='desktop').click()
+    expect(page.get_by_role('heading', name='Files', exact=True)).to_be_visible()
+    assert abs(page.locator('.appbar h1').bounding_box()['x'] - x_before) < 0.5
+    page.locator('.library-tools [data-dir]').click()
+    expect(page.locator('#file-list [data-file]')).to_have_count(1)
+    expect(page.locator('#file-list [data-file]')).to_have_attribute('data-file', str(path))
+    assert abs(page.locator('.appbar h1').bounding_box()['x'] - x_before) < 0.5
     page.locator('#location').fill(str(path))
     page.locator('#location').press('Enter')
     expect(page.locator('#round h2')).to_have_text('Turn 1')
@@ -219,7 +254,8 @@ def exercise(page, url, path, rows, screenshots):
         'elements => elements.filter(el => el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1).map(el => el.textContent)')
     assert not clipped, clipped
     page.set_viewport_size({'width':390,'height':820})
-    assert page.evaluate('() => document.documentElement.scrollWidth === innerWidth')
+    metrics = page.evaluate('() => ({scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth, innerWidth})')
+    assert metrics['scrollWidth'] <= metrics['clientWidth'], metrics
     if screenshots:
         page.screenshot(path=str(screenshots / 'branch-editor-mobile.png'))
     assert not errors, errors
@@ -484,6 +520,38 @@ def edge_cases(browser, url, folder):
     assert exported['cwd'] == str(workspace)
     check_errors(page, errors)
 
+    # The shared folder dialog still fills the Save As workspace target after library use.
+    page, errors = fresh(save_file)
+    page.locator('#save').click()
+    expect(page.locator('#save-dialog')).to_be_visible()
+    page.locator('#mode-custom').check()
+    page.locator('#browse-workspace').click()
+    expect(page.locator('#folders-dialog')).to_be_visible()
+    page.locator('#folder-path').fill(str(folder))
+    page.locator('#folder-path').press('Enter')
+    expect(page.locator('#pick-folder')).to_be_enabled()
+    page.locator('#pick-folder').click()
+    expect(page.locator('#folders-dialog')).to_be_hidden()
+    expect(page.locator('#workspace-status')).to_contain_text('Workspace selected')
+    expect(page.locator('#save-dialog')).to_be_visible()
+    page.locator('#cancel-save').click()
+    expect(page.locator('#save-dialog')).to_be_hidden()
+    check_errors(page, errors)
+
+    # Narrow viewports must not blow out the recent list with long previews/paths.
+    page = browser.new_page(locale='en-US', viewport={'width': 390, 'height': 820}, reduced_motion='reduce')
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.goto(url)
+    expect(page.get_by_role('heading', name='Recent conversations', exact=True)).to_be_visible()
+    metrics = page.evaluate('() => ({scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth})')
+    assert metrics['scrollWidth'] <= metrics['clientWidth'], metrics
+    page.locator('#mode-jsonl').click()
+    expect(page.get_by_role('heading', name='Files', exact=True)).to_be_visible()
+    metrics = page.evaluate('() => ({scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth})')
+    assert metrics['scrollWidth'] <= metrics['clientWidth'], metrics
+    check_errors(page, errors)
+
     # Merge preview exposes newly introduced warnings in a collapsible details view.
     page = browser.new_page(locale='en-US', viewport={'width': 1280, 'height': 900}, reduced_motion='reduce')
     errors = []
@@ -522,7 +590,11 @@ def main():
         server.ROOT = root
         bucket = server.workspace_bucket(root)
         bucket.mkdir()
-        (bucket / 'workspace-demo.jsonl').write_bytes(path.read_bytes())
+        older = bucket / 'workspace-demo.jsonl'
+        older.write_bytes(path.read_bytes())
+        import os
+        os.utime(path, (1000, 1000))
+        os.utime(older, (2000, 2000))
         desktop = root / 'desktop'
         desktop.mkdir()
         previous_desktop = server.desktop_dir
