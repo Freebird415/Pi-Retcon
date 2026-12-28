@@ -104,7 +104,8 @@ async function inspectSave() {
 
 function folderData(path, browse = false) {
   const query = new URLSearchParams();
-  if (path) query.set('path', path);
+  if (path === '::drives::') query.set('drives', '1');
+  else if (path) query.set('path', path);
   if (browse) query.set('browse', '1');
   return api(`/api/folders?${query}`);
 }
@@ -156,13 +157,15 @@ async function browseFolders(path) {
   try {
     const data = await folderData(path, true);
     if (request !== folderRequest || !$('folders-dialog').open) return;
-    pickerFolder = data.path;
-    $('folder-path').value = data.path;
+    const drivesRoot = data.root === true || data.path === '::drives::';
+    pickerFolder = drivesRoot ? null : data.path;
+    $('folder-path').value = drivesRoot ? '' : data.path;
+    $('folder-path').placeholder = drivesRoot ? t('此电脑') : '';
     const parent = data.parent ? [{name:t('‹ 上一级'), path:data.parent}] : [];
     $('folder-list').innerHTML = [...parent, ...data.dirs].map(dir =>
       `<li><button type="button" data-pick-dir="${esc(dir.path)}">${esc(dir.name)}</button></li>`).join('');
-    $('folder-status').textContent = data.dirs.length ? '' : t('没有子目录。');
-    $('pick-folder').disabled = false;
+    $('folder-status').textContent = drivesRoot ? t('选择一个驱动器') : data.dirs.length ? '' : t('没有子目录。');
+    $('pick-folder').disabled = drivesRoot;
   } catch (error) {
     if (request !== folderRequest) return;
     $('folder-list').replaceChildren();
@@ -175,7 +178,9 @@ function openFolderPicker(target, initialPath = null, onPick = null) {
   pickerTarget = target;
   pickerCallback = onPick;
   pickerFolder = null;
-  const path = initialPath || (target ? pathInput(target) || pickedWorkspace?.path || saveSession?.folder || '' : '');
+  const windows = /Windows/i.test(navigator.userAgent);
+  const targetPath = target ? pathInput(target) || pickedWorkspace?.path || saveSession?.folder || '' : '';
+  const path = initialPath || targetPath || (windows ? '::drives::' : '');
   $('folders-title').textContent = t(onPick ? '选择目录' : target === 'workspace' ? '选择工作区' : '选择保存目录');
   $('folder-path').value = path;
   $('folder-list').replaceChildren();

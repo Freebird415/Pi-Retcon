@@ -128,6 +128,21 @@ def export_copy(folder, stem, lines):
         return {'path': str(out)}
 
 
+DRIVES_ROOT = '::drives::'
+
+
+def list_drives():
+    if os.name != 'nt':
+        return []
+    try:
+        import ctypes
+        mask = ctypes.windll.kernel32.GetLogicalDrives()
+    except Exception:
+        return []
+    return [{'name': f'{letter}:\\', 'path': f'{letter}:\\'}
+            for index, letter in enumerate('ABCDEFGHIJKLMNOPQRSTUVWXYZ') if mask & (1 << index)]
+
+
 def existing_folder(value):
     path = Path(value).expanduser() if isinstance(value, str) and value else None
     if path is None or not path.is_absolute() or not path.is_dir():
@@ -470,11 +485,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond({'dir': str(folder), 'parent': str(folder.parent) if folder.parent != folder else None,
                                      'dir_exists': folder.is_dir(), 'dirs': dirs, 'files': files})
             if url.path == '/api/folders':
+                if 'drives' in q or q.get('path', [''])[0] == DRIVES_ROOT:
+                    return self.respond({'path': DRIVES_ROOT, 'root': True, 'parent': None,
+                                         'default_dir': str(workspace_bucket(Path.home())),
+                                         'dirs': list_drives()})
                 folder = existing_folder(q.get('path', [str(Path.home())])[0])
                 result = {'path': str(folder), 'default_dir': str(workspace_bucket(folder))}
                 if 'browse' in q:
                     children = sorted((item for item in folder.iterdir() if item.is_dir()), key=lambda item: item.name.casefold())
-                    result['parent'] = str(folder.parent) if folder != folder.parent else None
+                    if os.name == 'nt' and folder.parent == folder:
+                        result['parent'] = DRIVES_ROOT
+                    else:
+                        result['parent'] = str(folder.parent) if folder != folder.parent else None
                     result['dirs'] = [{'name': item.name, 'path': str(item)} for item in children]
                 return self.respond(result)
             if url.path == '/api/file':

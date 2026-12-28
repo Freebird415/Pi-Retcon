@@ -39,7 +39,7 @@ python -m pi_retcon
 
 The editor opens at `http://127.0.0.1:8765/`. To set another port or skip launching the browser: `python -m pi_retcon --port 9000 --no-open`.
 
-1. The editor starts on **Recent conversations**, newest first, with the full path shown under each conversation. Click **Choose folder** to pick a directory, or enter a workspace/folder path above; enter a folder to see its subfolders and sessions. **Parent folder** goes up one level. Switch to **JSONL path** to open a `.jsonl` file or browse any folder directly. The filter panel in the editor starts collapsed.
+1. The editor starts on **Recent conversations**, newest first, with the full path shown under each conversation. Click **Choose folder** to pick a directory, or enter a workspace/folder path above; enter a folder to see its subfolders and sessions. **Parent folder** goes up one level, and on Windows it continues past a drive root to **This PC** so you can pick folders on any drive. Switch to **JSONL path** to open a `.jsonl` file or browse any folder directly. The filter panel in the editor starts collapsed.
 2. Edit a turn, then choose **Save as** (`Ctrl+S` / `⌘S`). **Save alongside source** keeps the original workspace and adds `_edited` to the filename. **Custom save** asks for the workspace first, then the destination and filename.
 3. Reopen the saved copy in Pi:
 

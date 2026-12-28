@@ -127,6 +127,35 @@ class WorkspaceDiscoveryTest(unittest.TestCase):
                 http.shutdown()
                 thread.join(timeout=3)
 
+    def test_windows_folder_picker_can_reach_this_pc_from_drive_root(self):
+        if os.name != 'nt':
+            self.skipTest('Windows drive roots only')
+        with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as http:
+            thread = threading.Thread(target=http.serve_forever, kwargs={'poll_interval': 0.05})
+            thread.start()
+            try:
+                conn = HTTPConnection('127.0.0.1', http.server_port, timeout=3)
+                conn.request('GET', '/api/folders?browse=1&drives=1')
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                drives = json.loads(response.read())
+                self.assertEqual(drives['path'], '::drives::')
+                self.assertTrue(drives['root'])
+                self.assertIsNone(drives['parent'])
+                drive_paths = {item['path'] for item in drives['dirs']}
+                self.assertIn(Path.home().anchor, drive_paths)
+                anchor = Path.home().anchor
+                conn.request('GET', '/api/folders?browse=1&path=' + quote(anchor, safe=''))
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                root = json.loads(response.read())
+                self.assertEqual(root['parent'], '::drives::')
+                self.assertEqual(root['path'], anchor)
+                conn.close()
+            finally:
+                http.shutdown()
+                thread.join(timeout=3)
+
     def test_preview_keeps_unicode_line_separators_inside_one_jsonl_record(self):
         workspace = self.root / 'unicode-workspace'
         workspace.mkdir()

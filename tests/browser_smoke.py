@@ -4,6 +4,7 @@ Requires Playwright for Python and a local Google Chrome. Uses synthetic data on
 """
 import argparse
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -82,6 +83,17 @@ def exercise(page, url, path, rows, screenshots):
     expect(page.locator('#library #filter')).to_have_count(0)
     page.locator('[data-pick-directory]').click()
     expect(page.locator('#folders-dialog')).to_be_visible()
+    if os.name == 'nt':
+        expect(page.locator('#folder-path')).to_have_attribute('placeholder', 'This PC')
+        expect(page.locator('#pick-folder')).to_be_disabled()
+        anchor = Path.home().anchor
+        page.locator('#folder-list button[data-pick-dir]', has_text=anchor).first.click()
+        expect(page.locator('#folder-path')).to_have_value(anchor)
+        expect(page.locator('#pick-folder')).to_be_enabled()
+        page.locator('#folder-list button[data-pick-dir="::drives::"]').click()
+        expect(page.locator('#folder-path')).to_have_value('')
+        expect(page.locator('#pick-folder')).to_be_disabled()
+        expect(page.locator('#folder-status')).to_have_text('Choose a drive')
     page.locator('#folder-path').fill(str(path.parent))
     page.locator('#folder-path').press('Enter')
     expect(page.locator('#pick-folder')).to_be_enabled()
