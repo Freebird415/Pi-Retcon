@@ -243,5 +243,31 @@ class DraftExportTest(unittest.TestCase):
             self.assertEqual([item.name for item in self.folder.iterdir()], ['source.jsonl'])
 
 
+    def test_very_large_integer_literal_is_not_rejected(self):
+        huge = '9' * 5000
+        raw = ('{"type":"custom","id":"a","parentId":null,"payload":' + huge + '}\n')
+        self.source.write_text(json.dumps(self.header) + '\n' + raw, encoding='utf-8')
+        self.revision, _ = server.load_source(self.source)
+        report = server.inspect_file(self.source, self.revision, {})
+        self.assertNotIn('invalid_json', self.codes(report))
+
+    def test_lone_surrogate_in_draft_is_a_localized_error(self):
+        self.build(entry('a'))
+        # Simulate a caller passing a draft string that actually contains a lone surrogate.
+        raw = '{"type":"message","id":"a","parentId":null,"message":{"role":"user","content":"\ud800"}}'
+        with self.assertRaises(server.EditorError) as caught:
+            self.report({'1': raw})
+        self.assertIn('UTF-8', str(caught.exception))
+        self.assertIn('UTF-8', caught.exception.en)
+
+    def test_export_copy_skips_directory_with_the_same_filename(self):
+        self.build(entry('a'))
+        collision = self.folder / 'source_edited.jsonl'
+        collision.mkdir()
+        result = server.save_file(self.source, self.revision, {}, {'mode': 'quick'})
+        self.assertEqual(Path(result['path']).name, 'source_edited (2).jsonl')
+        self.assertTrue(collision.is_dir())
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -32,7 +32,14 @@ def parse_line(line):
             raise ValueError('JSON number is out of range')
         return number
 
-    return json.loads(line, parse_constant=invalid_constant, parse_float=finite_float)
+    def parse_int(value):
+        # Leave very large integer literals as strings instead of hitting Python's
+        # int-digit guard; token-preserving output never reserializes them.
+        if len(value.lstrip('-')) > 4000:
+            return value
+        return int(value)
+
+    return json.loads(line, parse_constant=invalid_constant, parse_float=finite_float, parse_int=parse_int)
 
 
 def dump_entry(entry):

@@ -293,30 +293,85 @@ function nearestVisibleAncestor(row) {
   return parent;
 }
 
-function removedGroup(row) {
-  if (!state.fullGraph.nodes.has(row)) return null;
+function fullPathTo(index) {
+  const path = [], seen = new Set();
+  while (index !== null && state.fullGraph.nodes.has(index) && !seen.has(index)) {
+    seen.add(index);
+    path.push(index);
+    index = state.fullGraph.nodes.get(index).parent;
+  }
+  return path.reverse();
+}
+
+function removedGroups(row) {
+  if (!state.fullGraph.nodes.has(row)) return [];
   // A deleted user message stays in the display graph as a tombstone, so it
   // (and its deleted descendants) keep their original turn.
   if (state.graph.nodes.has(row)) {
     const owner = state.graph.owners.get(row);
-    if (owner !== undefined) return owner;
-    if (state.graph.groups.has(row)) return row;
+    if (owner !== undefined) return [owner];
+    if (state.graph.groups.has(row)) return [row];
   }
+  // A deleted non-user record that still has surviving descendants belongs to
+  // the branch those descendants now represent, not to the ancestor it was
+  // stitched onto in the display graph.
   const turn = state.fullGraph.nodes.get(row).turn;
+  const queue = [...(state.fullGraph.nodes.get(row)?.children ?? [])];
+  const seen = new Set();
+  while (queue.length) {
+    const child = queue.shift();
+    if (seen.has(child)) continue;
+    seen.add(child);
+    if (state.graph.nodes.has(child)) {
+      // A surviving record that starts a new turn no longer belongs to this
+      // deleted record's round; only same-turn descendants represent its branch.
+      if (state.graph.nodes.get(child).turn === turn) {
+        const owner = state.graph.owners.get(child);
+        if (owner !== undefined) return [owner];
+      }
+      continue;
+    }
+    queue.push(...(state.fullGraph.nodes.get(child)?.children ?? []));
+  }
   const ancestor = nearestVisibleAncestor(row);
   const owner = ancestor === null ? undefined : state.graph.owners.get(ancestor);
-  if (owner !== undefined && state.graph.groups.get(owner)?.turn === turn) return owner;
-  for (const [id, group] of state.graph.groups) if (group.turn === turn) return id;
-  return null;
+  if (owner !== undefined && state.graph.groups.get(owner)?.turn === turn) return [owner];
+  for (const [id, group] of state.graph.groups) if (group.turn === turn) return [id];
+  return [];
+}
+
+function removedGroup(row) {
+  return removedGroups(row)[0] ?? null;
 }
 
 function removedRowsForGroup(groupId) {
-  if (groupId === null || groupId === undefined) return [];
-  return [...state.hiddenRows].filter(row => removedGroup(row) === groupId).sort((a, b) => a - b);
+  const group = state.graph.groups.get(groupId);
+  if (!group) return [];
+  const end = groupEnd(group);
+  const path = new Set(fullPathTo(end));
+  const rows = new Set();
+  for (const row of state.hiddenRows) {
+    if (removedGroups(row).includes(groupId)) rows.add(row);
+    // Shared prefix records (notably a deleted user message) belong to every
+    // branch round that still descends from them.
+    else if (path.has(row) && state.fullGraph.nodes.get(row)?.turn === group.turn) rows.add(row);
+  }
+  return [...rows].sort((a, b) => a - b);
 }
 
 function orphanRemovedRows() {
-  return [...state.hiddenRows].filter(row => removedGroup(row) === null).sort((a, b) => a - b);
+  return [...state.hiddenRows].filter(row => removedGroups(row).length === 0).sort((a, b) => a - b);
+}
+
+function focusableInCard(card) {
+  if (!card) return null;
+  return [...card.querySelectorAll('button, summary')].find(el => !el.hidden && !el.disabled && !el.closest('[hidden]') && !(el.tagName !== 'SUMMARY' && el.closest('details') && !el.closest('details').open));
+}
+
+function focusRecord(i) {
+  const card = $('round').querySelector(`article[data-entry="${i}"]`);
+  const target = focusableInCard(card) ?? $('round').querySelector('button:not(:disabled), summary') ?? $('outline').querySelector('button');
+  if (target) target.focus({preventScroll:true});
 }
 
 function restoreRecord(i) {
@@ -325,6 +380,7 @@ function restoreRecord(i) {
   else if (state.normalizedPrevious.has(i)) setDraft(i, state.normalizedPrevious.get(i));
   else setDraft(i, state.lines[i]);
   refreshAfterChange(i);
+  focusRecord(i);
 }
 
 function leafUnder(index) {
@@ -389,6 +445,7 @@ async function openFile(path, prompt = true) {
     $('result').hidden = true;
     $('tools-mode').value = state.tools;
     $('checks').open = false;
+    $('filter-panel').open = false;
     $('removed-panel').open = false;
     $('rail-scroll').scrollLeft = $('rail-scroll').scrollTop = 0;
     hideTip();
@@ -415,6 +472,7 @@ function selectRow(index, {scroll = true, focus = false} = {}) {
   hideTip();
   if (expand || !state.layout.boxes.has(id)) renderRail();
   else {
+    $('rail').classList.remove('rail-fresh');
     $('rail').querySelector('[aria-current=true]')?.removeAttribute('aria-current');
     $('rail').querySelector(`[data-group="${id}"]`)?.setAttribute('aria-current', 'true');
     updateBranchStatus();
@@ -590,8 +648,9 @@ function removalPlan() {
   const {mode,row,block,turn} = state.removal;
   let entries = [], thoughts = [];
   if (mode === 'record') entries = isRemoved(row) ? [] : [row];
-  else if (mode === 'turn') entries = state.graph.turns.get(turn)?.items ?? [];
-  else if (mode === 'turns') entries = [...$('delete-items').querySelectorAll('input:checked')].flatMap(box => state.graph.turns.get(Number(box.value))?.items ?? []);
+  else if (mode === 'turn') entries = (state.graph.turns.get(turn)?.items ?? []).filter(i => !isRemoved(i));
+  else if (mode === 'turns') entries = [...$('delete-items').querySelectorAll('input:checked')]
+    .flatMap(box => state.graph.turns.get(Number(box.value))?.items ?? []).filter(i => !isRemoved(i));
   else if (mode === 'thought') thoughts = [[row,[block]]];
   else {
     const scope = mode === 'roundThinking' ? state.graph.turns.get(turn)?.items ?? [] : [...state.entries.keys()];
@@ -628,6 +687,8 @@ function applyRemoval(event) {
   $('delete-dialog').close();
   refreshAfterChange();
   $('removed-panel').open = true;
+  const focusRow = entries[0] ?? updates[0]?.[0];
+  if (focusRow !== undefined) focusRecord(focusRow);
 }
 
 function undoRemoval() {
@@ -636,7 +697,9 @@ function undoRemoval() {
   state.undo = null;
   undo.entries.forEach(i => state.removed.delete(i));
   undo.drafts.forEach(([i,raw]) => setDraft(i,raw));
+  const focusRow = undo.entries[0] ?? undo.drafts[0]?.[0];
   refreshAfterChange();
+  if (focusRow !== undefined) focusRecord(focusRow);
 }
 
 function clickRound(event) {
@@ -721,6 +784,7 @@ async function inspectSplit() {
 function openSplit() {
   const groups = new Map();
   for (const i of browsedBranch()) {
+    if (isRemoved(i)) continue;
     const turn = state.graph.nodes.get(i).turn;
     if (!turn) continue;
     const group = groups.get(turn);

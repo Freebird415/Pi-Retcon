@@ -106,9 +106,10 @@ def exercise(page, url, path, rows, screenshots):
         expect(page.locator('#pick-folder')).to_be_disabled()
         expect(page.locator('#folder-status')).to_have_text('Choose a drive')
         expect(page.locator('#folder-tree .folder-tree-row.selected')).to_contain_text('This PC')
-    page.locator('#folder-path').fill(str(path.parent))
+    page.locator('#folder-path').fill(str(path.parent).lower() if os.name == 'nt' else str(path.parent))
     page.locator('#folder-path').press('Enter')
     expect(page.locator('#pick-folder')).to_be_enabled()
+    expect(page.locator('#folder-tree .folder-tree-row.selected')).to_have_count(1)
     page.locator('#pick-folder').click()
     expect(page.locator('#folders-dialog')).to_be_hidden()
     expect(page.get_by_role('heading', name='Folder', exact=True)).to_be_visible()
@@ -344,6 +345,12 @@ def edge_cases(browser, url, folder):
         user_row('left', 'shared', 'left branch'),
         user_row('right', 'shared', 'right branch'),
     ], workspace)
+    branch_ghost_file = tiny_session(folder / 'branch_ghost.jsonl', [
+        user_row('u1', None, 'shared prompt'),
+        assistant_row('left', 'u1', [{'type': 'text', 'text': 'left answer'}]),
+        assistant_row('leftNext', 'left', [{'type': 'text', 'text': 'left follow-up'}]),
+        assistant_row('right', 'u1', [{'type': 'text', 'text': 'right answer'}]),
+    ], workspace)
     merge_a = tiny_session(folder / 'merge_a.jsonl', [
         user_row('u', None, 'first session'),
         assistant_row('a', 'u', [{'type': 'toolCall', 'name': 'demo', 'id': 'repeated-call', 'arguments': {}}]),
@@ -406,6 +413,34 @@ def edge_cases(browser, url, folder):
     page.locator('#delete-current-turn').click()
     expect(page.locator('#delete-count')).to_contain_text('3')
     page.locator('#cancel-delete').click()
+    check_errors(page, errors)
+
+    # A deleted branch-root record stays in its branch round, not the shared prefix.
+    page, errors = fresh(branch_ghost_file)
+    page.locator('#rail [data-group="2"]').click()
+    expect(page.locator('#round h2')).to_have_text('Turn 1')
+    expect(page.locator('#round article')).to_have_count(3)
+    page.locator('article[data-entry="2"]').get_by_role('button', name='Delete record').click()
+    page.get_by_role('button', name='Delete in draft').click()
+    expect(page.locator('article[data-entry="2"]')).to_have_class(re.compile(r'\bremoved\b'))
+    expect(page.locator('article[data-entry="3"]')).to_be_visible()
+    expect(page.locator('#round')).to_contain_text('Deleted: 1')
+    expect(page.locator('#outline .outline-row.removed [data-jump-row="2"]')).to_have_count(1)
+    check_errors(page, errors)
+
+    # Split still works after the final turn of the viewed branch is fully deleted.
+    page, errors = fresh(turn_file)
+    page.locator('[data-group="3"]').click()
+    page.locator('article[data-entry="3"]').get_by_role('button', name='Delete record').click()
+    page.get_by_role('button', name='Delete in draft').click()
+    page.locator('article[data-entry="4"]').get_by_role('button', name='Delete record').click()
+    page.get_by_role('button', name='Delete in draft').click()
+    page.locator('#split').click()
+    expect(page.locator('#split-dialog')).to_be_visible()
+    expect(page.locator('#from option')).to_have_count(1)
+    expect(page.locator('#split-checks .error')).to_have_count(0)
+    expect(page.locator('#export-split')).to_be_enabled()
+    page.locator('#cancel-split').click()
     check_errors(page, errors)
 
     # Deleting a whole turn strikes every outline row, including part rows.

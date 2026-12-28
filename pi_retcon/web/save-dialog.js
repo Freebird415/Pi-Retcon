@@ -158,6 +158,9 @@ async function submitSave(event) {
 function renderFolderTree() {
   const tree = $('folder-tree');
   if (!tree) return;
+  const active = document.activeElement;
+  const activeToggle = tree.contains(active) ? active.closest('[data-tree-toggle]')?.dataset.treeToggle : undefined;
+  const activeLabel = tree.contains(active) ? active.closest('[data-tree-path]')?.dataset.treePath : undefined;
   const branch = (path, name) => {
     const expanded = treeExpanded.has(path);
     const loaded = treeCache.has(path);
@@ -175,6 +178,11 @@ function renderFolderTree() {
   };
   tree.innerHTML = branch(folderRoot, folderWindows ? t('此电脑') : '/');
   window.motion?.index(tree, '.folder-tree-row', 24);
+  if (activeLabel !== undefined) {
+    [...tree.querySelectorAll('[data-tree-path]')].find(el => el.dataset.treePath === activeLabel)?.focus({preventScroll:true});
+  } else if (activeToggle !== undefined) {
+    [...tree.querySelectorAll('[data-tree-toggle]')].find(el => el.dataset.treeToggle === activeToggle)?.focus({preventScroll:true});
+  }
   tree.querySelector('.folder-tree-row.selected')?.scrollIntoView({block:'nearest'});
 }
 
@@ -240,7 +248,14 @@ async function revealTreePath(path) {
           const rest = path.slice(3).split(/[\\/]+/).filter(Boolean);
           let current = drive;
           for (let i = 0; i < rest.length; i++) {
-            current = current.replace(/[\\/]+$/, '') + '\\' + rest[i];
+            const children = treeCache.get(current) || [];
+            const nextNode = children.find(child => child.name.toLowerCase() === rest[i].toLowerCase());
+            if (!nextNode) {
+              treeSelected = null;
+              renderFolderTree();
+              return;
+            }
+            current = nextNode.path;
             if (i < rest.length - 1) {
               treeExpanded.add(current);
               await loadTreeChildren(current);
@@ -258,7 +273,14 @@ async function revealTreePath(path) {
       const parts = path.split('/').filter(Boolean);
       let current = folderRoot;
       for (let i = 0; i < parts.length; i++) {
-        current = current === '/' ? '/' + parts[i] : current + '/' + parts[i];
+        const children = treeCache.get(current) || [];
+        const nextNode = children.find(child => child.name === parts[i]);
+        if (!nextNode) {
+          treeSelected = null;
+          renderFolderTree();
+          return;
+        }
+        current = nextNode.path;
         if (i < parts.length - 1) {
           treeExpanded.add(current);
           await loadTreeChildren(current);
@@ -311,6 +333,10 @@ async function browseFolders(path) {
     $('folder-list').replaceChildren();
     $('folder-status').textContent = '';
     $('folder-error').textContent = error.message;
+    if (!$('folder-tree').childElementCount) {
+      treeSelected = null;
+      revealTreePath(folderRoot);
+    }
   }
 }
 

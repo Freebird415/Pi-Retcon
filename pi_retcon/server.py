@@ -50,7 +50,15 @@ def session_path(path):
     path = Path(path).expanduser()
     if path.suffix.lower() != '.jsonl':
         raise EditorError('请选择 .jsonl 文件。', 'Select a .jsonl file.')
-    return path.resolve(strict=True)
+    try:
+        resolved = path.resolve(strict=True)
+    except FileNotFoundError as exc:
+        raise EditorError('找不到这个会话文件。', 'This session file does not exist.') from exc
+    except OSError as exc:
+        raise EditorError('无法读取这个会话文件。', 'This session file cannot be read.') from exc
+    if not resolved.is_file():
+        raise EditorError('请选择 .jsonl 文件。', 'Select a .jsonl file.')
+    return resolved
 
 
 def load_source(path):
@@ -78,17 +86,17 @@ def prepare_source(path, revision=None, changes=None, *, removed=(), leaf=None, 
         raise EditorError('原会话文件已变化，请重新打开后再导出。', 'The source session changed on disk. Open it again before exporting.')
     try:
         draft = drafts.build_draft(lines, changes, removed=removed, leaf=leaf, span=span)
+        if not any(finding['severity'] == 'error' for finding in draft.findings):
+            draft.findings.extend(replay_findings_for_draft(
+                draft.original, draft.projected, draft.active, draft.before_active, tools))
+            output = draft.output_lines(keep_blanks=span is None and leaf is None)
+            if sum(map(len, output)) > MAX_BYTES:
+                draft.findings.append(drafts.issue(
+                    'error', 'output_too_large', None,
+                    '导出副本会超过 64 MiB；请先删除部分记录或拆分会话。',
+                    'The exported copy would exceed 64 MiB; remove some records or split the session first.'))
     except UnicodeError as exc:
         raise EditorError('不是有效的 UTF-8 会话，请用 Pi 重新导出。', 'Invalid UTF-8 session. Re-export it from Pi.') from exc
-    if not any(finding['severity'] == 'error' for finding in draft.findings):
-        draft.findings.extend(replay_findings_for_draft(
-            draft.original, draft.projected, draft.active, draft.before_active, tools))
-        output = draft.output_lines(keep_blanks=span is None and leaf is None)
-        if sum(map(len, output)) > MAX_BYTES:
-            draft.findings.append(drafts.issue(
-                'error', 'output_too_large', None,
-                '导出副本会超过 64 MiB；请先删除部分记录或拆分会话。',
-                'The exported copy would exceed 64 MiB; remove some records or split the session first.'))
     return draft
 
 
@@ -120,6 +128,13 @@ def export_copy(folder, stem, lines):
         except FileExistsError:
             n += 1
             continue
+        except OSError:
+            # Windows reports an existing directory with this exact filename as
+            # PermissionError rather than FileExistsError.
+            if out.is_dir():
+                n += 1
+                continue
+            raise
         try:
             with f:
                 f.writelines(lines)
@@ -148,7 +163,9 @@ def existing_folder(value):
     path = Path(value).expanduser() if isinstance(value, str) and value else None
     if path is None or not path.is_absolute() or not path.is_dir():
         raise EditorError('请选择一个已存在的绝对目录。', 'Choose an existing folder using its full path.')
-    return Path(os.path.abspath(path))
+    # Resolve symlinks and Windows junctions so a workspace always maps to the
+    # physical Pi session bucket instead of creating a hidden duplicate.
+    return Path(os.path.realpath(path))
 
 
 def workspace_bucket(workspace):
@@ -197,6 +214,7 @@ def save_file(path, revision, changes, options, *, removed=(), leaf=None, tools=
     cwd_edited = original.get('cwd', missing) != submitted_cwd
     header = {**draft.projected[0]}
     stem = default_stem(source, '_branch' if leaf is not None else '_edited')
+    create_bucket = False
     if quick:
         folder = source.parent
         header.pop('cwd', None)
@@ -208,7 +226,7 @@ def save_file(path, revision, changes, options, *, removed=(), leaf=None, tools=
         location = options.get('location')
         if location == 'pi':
             folder = workspace_bucket(workspace)
-            folder.mkdir(parents=True, exist_ok=True)
+            create_bucket = True
         elif location == 'folder':
             folder = existing_folder(options.get('folder'))
         else:
@@ -219,6 +237,8 @@ def save_file(path, revision, changes, options, *, removed=(), leaf=None, tools=
     draft.update_row(0, header)
     lines = draft.output_lines(keep_blanks=leaf is None)
     ensure_export_size(lines)
+    if create_bucket:
+        folder.mkdir(parents=True, exist_ok=True)
     in_pi_directory = in_workspace_bucket(folder, header.get('cwd'))
     return {**export_copy(folder, stem, lines), 'in_pi_directory': in_pi_directory,
             'workspace': header.get('cwd'), 'header_cwd_override': cwd_override}
@@ -323,14 +343,14 @@ def resolve_workspace(value):
         raise EditorError('请输入工作区的完整路径。', 'Enter the full path to a workspace.')
     path = Path(os.path.abspath(path))
     folder = workspace_bucket(path)
-    if not folder.is_dir():
-        # Pi records the physical cwd; allow opening a workspace through a symlinked path.
-        try:
-            resolved = path.resolve(strict=False)
-            if resolved != path and workspace_bucket(resolved).is_dir():
-                folder = workspace_bucket(resolved)
-        except (OSError, RuntimeError):
-            pass
+    # Pi records the physical cwd. Prefer the physical bucket when the caller
+    # used a symlink/junction, then fall back to the alias bucket for old copies.
+    try:
+        resolved = Path(os.path.realpath(path))
+    except OSError:
+        resolved = path
+    if resolved != path and workspace_bucket(resolved).is_dir():
+        folder = workspace_bucket(resolved)
     if not path.is_dir() and not folder.is_dir():
         raise EditorError('找不到这个工作区，也没有对应的 Pi 会话。',
                           'This workspace does not exist and has no Pi sessions.')
@@ -340,7 +360,7 @@ def resolve_workspace(value):
 def session_files(folder):
     files = []
     try:
-        items = folder.iterdir()
+        items = list(folder.iterdir())
     except OSError:
         return files
     for item in items:
@@ -386,13 +406,20 @@ def _preview_cached(path, mtime_ns, size):
         for line in raw.split(b'\n')[:200]:
             try:
                 e = json.loads(line.decode('utf-8-sig', errors='ignore'))
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
-            if isinstance(e, dict) and e.get('type') == 'message' and e.get('message', {}).get('role') == 'user':
-                content = e['message'].get('content')
-                text = content if isinstance(content, str) else ' '.join(str(b.get('text', '')) for b in (content or []) if isinstance(b, dict))
+            message = e.get('message') if isinstance(e, dict) else None
+            if (isinstance(e, dict) and e.get('type') == 'message' and isinstance(message, dict)
+                    and message.get('role') == 'user'):
+                content = message.get('content')
+                if isinstance(content, str):
+                    text = content
+                elif isinstance(content, list):
+                    text = ' '.join(str(b.get('text', '')) for b in content if isinstance(b, dict))
+                else:
+                    continue
                 return ' '.join(text[:400].split())[:80]
-    except (OSError, ValueError, AttributeError, TypeError):
+    except (OSError, ValueError, AttributeError, TypeError, RecursionError):
         pass
     return ''
 
@@ -473,18 +500,30 @@ class Handler(BaseHTTPRequestHandler):
                                      'files': files, 'dirs': dirs})
             if url.path == '/api/list':
                 folder = Path(q.get('dir', [ROOT])[0]).expanduser().resolve()
+                if not folder.is_dir():
+                    if q:
+                        raise EditorError('找不到这个文件夹。', 'This folder does not exist.')
+                    return self.respond({'dir': str(folder), 'parent': None, 'dir_exists': False,
+                                         'dirs': [], 'files': []})
+                try:
+                    items = list(folder.iterdir())
+                except OSError as exc:
+                    raise EditorError('无法读取这个文件夹。', 'This folder cannot be read.') from exc
                 dirs, files = [], []
-                items = () if not q and not folder.exists() else folder.iterdir()
                 for item in items:
-                    if item.is_dir():
-                        dirs.append({'name': item.name, 'path': str(item)})
-                    elif item.suffix.lower() == '.jsonl' and item.is_file():
-                        stat = item.stat()
-                        files.append({'name': item.name, 'path': str(item), 'size': stat.st_size, 'mtime': stat.st_mtime, 'preview': preview_of(item)})
+                    try:
+                        if item.is_dir():
+                            dirs.append({'name': item.name, 'path': str(item)})
+                        elif item.suffix.lower() == '.jsonl' and item.is_file():
+                            stat = item.stat()
+                            files.append({'name': item.name, 'path': str(item), 'size': stat.st_size,
+                                          'mtime': stat.st_mtime, 'preview': preview_of(item)})
+                    except OSError:
+                        continue
                 dirs.sort(key=lambda item: item['name'].casefold())
                 files.sort(key=lambda item: -item['mtime'])
                 return self.respond({'dir': str(folder), 'parent': str(folder.parent) if folder.parent != folder else None,
-                                     'dir_exists': folder.is_dir(), 'dirs': dirs, 'files': files})
+                                     'dir_exists': True, 'dirs': dirs, 'files': files})
             if url.path == '/api/folders':
                 if 'drives' in q or q.get('path', [''])[0] == DRIVES_ROOT:
                     return self.respond({'path': DRIVES_ROOT, 'root': True, 'parent': None,
@@ -493,7 +532,10 @@ class Handler(BaseHTTPRequestHandler):
                 folder = existing_folder(q.get('path', [str(Path.home())])[0])
                 result = {'path': str(folder), 'default_dir': str(workspace_bucket(folder))}
                 if 'browse' in q:
-                    children = sorted((item for item in folder.iterdir() if item.is_dir()), key=lambda item: item.name.casefold())
+                    try:
+                        children = sorted((item for item in folder.iterdir() if item.is_dir()), key=lambda item: item.name.casefold())
+                    except OSError as exc:
+                        raise EditorError('无法读取这个文件夹。', 'This folder cannot be read.') from exc
                     if os.name == 'nt' and folder.parent == folder:
                         result['parent'] = DRIVES_ROOT
                     else:
@@ -546,7 +588,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(inspect_merge(data['a'], data['b']))
                 return self.respond(merge_files(data['a'], data['b'], acknowledged=data.get('acknowledged') is True))
             return self.error(EditorError('找不到这个操作。', 'Action not found.'), 404)
-        except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError) as exc:
+        except json.JSONDecodeError:
+            return self.error(EditorError('请求不是有效的 JSON。', 'The request is not valid JSON.'), 400)
+        except KeyError:
+            return self.error(EditorError('请求缺少必要字段。', 'A required field is missing.'), 400)
+        except (OSError, ValueError, TypeError, OverflowError, RecursionError) as exc:
             return self.error(exc)
 
 

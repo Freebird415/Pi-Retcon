@@ -56,10 +56,6 @@
   #save-warning{font-size:.84rem} .dialog-actions{position:sticky;bottom:-1.25rem;display:flex;justify-content:flex-end;gap:.55rem;margin:.65rem -1.25rem -1.25rem;padding:.7rem 1.25rem;background:var(--base);border-top:1px solid var(--line)}
   #folder-list{max-height:35vh;overflow:auto;list-style:none;padding:0;margin:.55rem 0}
   #folder-list button{width:100%;text-align:left;border:0;border-radius:0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
-  @media(prefers-reduced-motion:no-preference){
-    dialog[open]{animation:dialog-in .16s ease-out} .node{transition:color .15s} .mode{transition:border-color .14s,background-color .14s}
-    @keyframes dialog-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
-  }
   @media(max-width:550px){.file{grid-template-columns:1.4rem minmax(0,1fr)} .file>small{display:none} .round{padding-top:1rem} .heading button{font-size:.82rem} .timeline-tools{gap:.2rem} #tip-shortcut{display:none}}
 </style>
 <link rel="stylesheet" href="/editor.css">

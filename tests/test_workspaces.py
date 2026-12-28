@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -201,6 +202,95 @@ class WorkspaceDiscoveryTest(unittest.TestCase):
                 finally:
                     http.shutdown()
                     thread.join(timeout=3)
+
+    def test_preview_survives_deep_json_and_malformed_user_records(self):
+        workspace = self.root / 'preview-workspace'
+        workspace.mkdir()
+        bucket = server.workspace_bucket(workspace)
+        bucket.mkdir()
+        deep = bucket / 'deep.jsonl'
+        lines = [
+            json.dumps({'type': 'session', 'version': 3, 'id': 'd', 'cwd': str(workspace)}),
+            '[' * 5000 + ']' * 5000,
+            json.dumps({'type': 'message', 'id': 'bad', 'parentId': None, 'message': None}),
+            json.dumps({'type': 'message', 'id': 'u', 'parentId': None,
+                        'message': {'role': 'user', 'content': 'still readable'}}),
+        ]
+        deep.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        self.assertEqual(server.preview_of(deep), 'still readable')
+
+    def test_preview_cached_handles_deep_nested_json_without_crashing(self):
+        workspace = self.root / 'deep-workspace'
+        workspace.mkdir()
+        bucket = server.workspace_bucket(workspace)
+        bucket.mkdir()
+        path = bucket / 'deep.jsonl'
+        text = '[' * 5000 + ']' * 5000
+        path.write_text(json.dumps({'type': 'session', 'version': 3, 'id': 'd', 'cwd': str(workspace)}) + '\n' + text + '\n', encoding='utf-8')
+        with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as http:
+            thread = threading.Thread(target=http.serve_forever, kwargs={'poll_interval': 0.05})
+            thread.start()
+            try:
+                conn = HTTPConnection('127.0.0.1', http.server_port, timeout=3)
+                conn.request('GET', '/api/recent')
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                data = json.loads(response.read())
+                self.assertEqual([item['name'] for item in data['files']], ['deep.jsonl'])
+                conn.request('GET', '/api/workspace?path=' + quote(str(workspace), safe=''))
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                conn.close()
+            finally:
+                http.shutdown()
+                thread.join(timeout=3)
+
+    def test_missing_explicit_list_folder_is_bilingual_error_not_raw_os_error(self):
+        missing = self.root / 'no-such-folder'
+        with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as http:
+            thread = threading.Thread(target=http.serve_forever, kwargs={'poll_interval': 0.05})
+            thread.start()
+            try:
+                conn = HTTPConnection('127.0.0.1', http.server_port, timeout=3)
+                conn.request('GET', '/api/list?dir=' + quote(str(missing), safe=''), headers={'Accept-Language': 'en'})
+                response = conn.getresponse()
+                self.assertEqual(response.status, 400)
+                self.assertEqual(json.loads(response.read())['error'], 'This folder does not exist.')
+                conn.close()
+            finally:
+                http.shutdown()
+                thread.join(timeout=3)
+
+    def test_custom_pi_save_resolves_junction_and_failed_size_check_leaves_no_bucket(self):
+        real = self.root / 'real workspace'
+        real.mkdir()
+        link = self.root / 'linked workspace'
+        try:
+            link.symlink_to(real, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            if os.name != 'nt':
+                self.skipTest('Workspace links unavailable')
+            result = subprocess.run(['cmd', '/c', 'mklink', '/J', str(link), str(real)], capture_output=True, text=True)
+            if result.returncode != 0:
+                self.skipTest('Cannot create a directory junction')
+        source = self.root / 'source.jsonl'
+        write_session(source, real, 'synthetic')
+        revision, _ = server.load_source(source)
+        target = self.root / 'target bucket test'
+        target.mkdir()
+        # A failed custom Pi save must not create the workspace bucket.
+        original_size = source.stat().st_size
+        with patch.object(server, 'MAX_BYTES', original_size + 8):
+            with self.assertRaisesRegex(ValueError, '64 MiB'):
+                server.save_file(source, revision, {}, {'mode': 'custom', 'workspace': str(real), 'location': 'pi', 'name': 'x'})
+        self.assertFalse(server.workspace_bucket(real).exists())
+        # Custom save through the link must use the physical workspace bucket.
+        result = server.save_file(source, revision, {}, {'mode': 'custom', 'workspace': str(link), 'location': 'pi', 'name': 'x'})
+        output = Path(result['path'])
+        physical = server.workspace_bucket(real)
+        self.assertEqual(output.parent, physical)
+        self.assertEqual(json.loads(output.read_text(encoding='utf-8').splitlines()[0])['cwd'], str(real))
+        self.assertFalse(server.workspace_bucket(link).exists())
 
     def test_workspace_without_sessions_returns_empty_files_and_subfolders(self):
         workspace = self.root / 'empty workspace'

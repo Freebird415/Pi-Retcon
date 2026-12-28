@@ -79,6 +79,8 @@ function renderRail() {
       ${hasChildren ? `<button type="button" class="tree-fold" data-fold-group="${id}" aria-expanded="${!folded}" aria-label="${esc(t(folded ? '展开分支' : '收起分支'))}">${folded ? '+' : '−'}</button>` : ''}</span>`;
   }).join('');
   rail.classList.toggle('rail-fresh', structural);
+  clearTimeout(state.railMotionTimer);
+  if (structural) state.railMotionTimer = setTimeout(() => $('rail')?.classList.remove('rail-fresh'), 560);
   const hasTurns = [...graph.turns.values()].some(turn => turn.number > 0);
   for (const id of ['first', 'last', 'split', 'select-turns']) $(id).disabled = !hasTurns;
   $('jump-form').hidden = !hasTurns;
@@ -292,7 +294,9 @@ function renderRound() {
   const turns = [...new Set(branch.map(i => state.graph.nodes.get(i).turn))];
   const currentTurn = turns.indexOf(group.turn);
   const hasThought = state.graph.turns.get(group.turn)?.items.some(i => thoughtIndices(state.entries[i]).length);
-  $('round').innerHTML = `<div class="lineup round-head"><div><h2>${turnTitle(group.turn)}</h2>
+  const round = $('round');
+  round.classList.toggle('round-fresh', structural);
+  round.innerHTML = `<div class="lineup round-head"><div><h2>${turnTitle(group.turn)}</h2>
     <p class="dim">${[time, t('条目：{n}', {n:rows.length}), ghosts.length ? t('已删除 {n} 条', {n:ghosts.length}) : ''].filter(Boolean).join(' · ')}</p></div>
     <div class="lineup"><button id="prev-round" ${currentTurn <= 0 ? 'disabled' : ''}>${t('‹ 上一轮')}</button>
     <button id="next-round" ${currentTurn >= turns.length - 1 ? 'disabled' : ''}>${t('下一轮 ›')}</button>
@@ -301,7 +305,6 @@ function renderRound() {
     ${group.turn ? `<button id="delete-current-turn">${t('删除本轮')}</button>` : ''}</div></div>
     ${content || `<p class="filter-empty">${t(rows.length ? '筛选后没有可见内容。' : '这个文件没有会话条目。')}</p>`}${orphanSection()}`;
   window.motion?.index($('round'), '.record', 12);
-  if (structural) window.motion?.rise($('round'), {distance: 8, duration: 240});
   updateFoldButton();
   renderOutline();
   paintRowChecks();
@@ -321,7 +324,7 @@ function renderOutline() {
   const children = new Map(), nearest = new Map(), visible = new Map();
   const removed = [...state.hiddenRows].filter(i => state.fullGraph.nodes.get(i)?.turn === group?.turn);
   const rowsInTurn = [...new Set([...(turn?.items ?? []), ...removed])].sort((a, b) => a - b);
-  const parentOf = i => isRemoved(i) ? nearestVisibleAncestor(i) : state.graph.nodes.get(i).parent;
+  const parentOf = i => state.fullGraph.nodes.get(i)?.parent ?? state.graph.nodes.get(i)?.parent;
   for (const i of rowsInTurn) {
     const parent = nearest.get(parentOf(i)) ?? null;
     const parts = isRemoved(i) ? partsFor(state.entries[i]) : visibleParts(i);
