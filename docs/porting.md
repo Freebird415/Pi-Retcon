@@ -46,7 +46,7 @@ Start with a viewer and a single editable field for ordinary user text. Add more
 
 For a first implementation, the UI only needs an open action, a local text editor, and **Save copy**. A timeline, workspace picker, splitting, and merging are optional. Do not add splitting or merging until tests cover branch references, tool-call/result pairing, and summaries that refer outside the selected range.
 
-## 4. Test the trust boundary
+## 4. Safety boundary
 
 - Use only synthetic fixtures in version control. Assert that original files and unrelated entries stay unchanged, and reject malformed data, dangling references, and concurrent changes.
 - Treat all imported text, tool output, and paths as untrusted data. Render text as text; the editor should not execute tools or submit model requests on import. Keep any local file server on loopback and do not expose it as a network service.

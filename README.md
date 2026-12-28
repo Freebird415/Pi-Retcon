@@ -8,7 +8,7 @@
 
 <p align="center"><img src="docs/assets/project-badges.svg" alt="Python 3.11+, local only, Pi JSONL, MIT license"></p>
 
-<p align="center"><img src="docs/assets/editor-preview.png" alt="Pi-Retcon showing a synthetic conversation, a green edited turn, and separate editors for user input and agent reply" width="900"></p>
+<p align="center"><img src="docs/assets/editor-preview.png" alt="Pi-Retcon showing a synthetic conversation with a branch timeline, turn outline, and edited and deleted record markers" width="900"></p>
 
 ## What is it?
 
@@ -16,10 +16,10 @@ Pi-Retcon is a local browser UI for [Pi](https://github.com/earendil-works/pi) s
 
 | Feature | What you can do |
 | --- | --- |
-| **Latest conversations and folders** | The editor opens on a newest-first list of Pi conversations, showing each file’s full path. Pick a folder to browse that workspace’s folders and sessions, with a **Parent folder** button for navigation. Switch to **JSONL path** to open a `.jsonl` file or browse any folder directly. |
-| **Branches and outline** | Browse session branches on the horizontal timeline and jump to records or fields in the right-hand turn outline. The editor and outline share content filters; hiding content does not delete it. |
+| **Latest conversations and folders** | The editor opens on a newest-first list of Pi conversations, showing each file’s full path. **Choose folder** opens an Explorer-style folder tree: expand drives and folders, and on Windows go up through a drive root to **This PC** to reach any drive. A folder view shows its subfolders and that workspace’s sessions, with a **Parent folder** button. Switch to **JSONL path** to open a `.jsonl` file or browse any folder directly. |
+| **Branches and outline** | Browse session branches on the horizontal timeline and jump to records or fields in the right-hand turn outline. The editor and outline share content filters (collapsed by default); hiding content does not delete it, and deleted records stay in the tree with a strike-through. |
 | **Editing** | Edit stored system prompts and prompt sections where present, as well as user and assistant text. Open individual records as JSON for other fields. |
-| **Draft deletion** | Stage removal of a record, one or more turns, or thinking blocks (one block, a turn, or the whole session). Deleted records stay visible in place — greyed out, read-only, still expandable — with a single **Cancel deletion** action. A deleted user message keeps its turn on the timeline, dimmed and struck through. Green marks changed content and grey marks deleted content, and both can show at once. Undo the latest deletion while **Undo deletion** is available. |
+| **Draft deletion** | Stage removal of a record, one or more turns, or thinking blocks (one block, a turn, or the whole session). Deleted records stay visible in place — greyed out, read-only, still expandable — with a single **Cancel deletion** action. A deleted user message keeps its turn on the timeline, dimmed green and struck through. Narrow green/grey glow bars outside a card show changed/deleted state and can coexist; the timeline uses green only. Undo the latest deletion while **Undo deletion** is available. |
 | **Replay preflight** | Expand the collapsible panel for structure checks, replay warnings, and the model and thinking level inferred from the records. Structure errors block export; replay warnings require acknowledgment, not a promise that the API will accept the copy. |
 | **Full and branch copies** | **Save as** keeps the remaining tree. **Save to this point** explicitly exports only the path from the root to the chosen record. Neither overwrites the source. |
 | **Split and merge** | Export a range on the viewed path or combine two Pi sessions. Both outputs go to the desktop. |
@@ -54,7 +54,7 @@ The session file’s `cwd` tells Pi which workspace to use; it is independent of
 
 The file stores more than the model sees. A full copy resumes from its last retained record, not the point you were browsing. Pi follows that branch and can replace older history with a compaction summary or apply a later context edit. Changing a line in the file may therefore have no effect on the next request. See [Pi's session format](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/session-format.md), the [porting guide](docs/porting.md), and the [reasoning replay guide](docs/reasoning-replay.md) for what the editor shows, what may be replayed, and why it varies by provider.
 
-## Thinking blocks and replay
+## Thinking blocks and replay: what edits can change
 
 A thinking block is stored reasoning, not ordinary visible text. Whether removing or editing one affects the next request depends on the provider, the request configuration, and how Pi replays that block. Pi-Retcon highlights these differences as offline preflight warnings; it does not claim a copy will be accepted by every provider.
 
