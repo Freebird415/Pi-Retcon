@@ -40,6 +40,8 @@
   textarea.raw{font:13px/1.55 var(--mono)} .raw-foot{justify-content:space-between;margin-top:.45rem}
   dialog{color:var(--ink);background:var(--base);border:1px solid var(--line);border-radius:8px;max-width:calc(100% - 2rem);padding:1.25rem} dialog::backdrop{background:#0009} dialog p{margin:.35rem 0 .8rem} dialog .lineup{margin-top:.8rem}
   #save-dialog,#folders-dialog{width:640px;max-height:min(92vh,780px);scroll-padding-bottom:4.6rem}
+  #folders-overlay{position:fixed;inset:0;z-index:20;background:#0009}
+  #folders-dialog.nonmodal{position:fixed;inset:0;margin:auto;z-index:21;height:fit-content;overflow:auto}
   #save-dialog fieldset{min-width:0;padding:0;margin:0;border:0}
   .save-modes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.55rem;margin:.8rem 0 1rem}
   .mode{display:grid;grid-template-columns:auto 1fr;align-content:start;align-items:center;column-gap:.55rem;border:1px solid var(--line);border-radius:7px;background:var(--panel);padding:.55rem .7rem;cursor:pointer}
@@ -196,6 +198,7 @@
     <div class="dialog-actions"><button type="button" id="cancel-save" data-i18n="取消">取消</button><button class="primary" id="submit-save" data-i18n="保存副本">保存副本</button></div>
   </form>
 </dialog>
+<div id="folders-overlay" hidden></div>
 <dialog id="folders-dialog" aria-labelledby="folders-title">
   <h2 id="folders-title"></h2>
   <div class="folder-browser">

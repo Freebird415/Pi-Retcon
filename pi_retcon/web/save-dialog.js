@@ -14,6 +14,8 @@ let treeLoading = new Map();
 let treeExpanded = new Set();
 let treeSelected = null;
 let treeToken = 0;
+let foldersReturnFocus = null;
+let foldersPrevOverflow = null;
 let saveLeaf = null;
 let saveRequest = 0;
 let saveReport = null;
@@ -340,10 +342,28 @@ async function browseFolders(path) {
   }
 }
 
+function hideFolderPickerUi() {
+  $('folders-overlay').hidden = true;
+  $('folders-dialog').classList.remove('nonmodal');
+  if (foldersPrevOverflow !== null) {
+    document.documentElement.style.overflow = foldersPrevOverflow;
+    foldersPrevOverflow = null;
+  }
+}
+
+function cancelFolderPicker() {
+  const back = foldersReturnFocus;
+  foldersReturnFocus = null;
+  hideFolderPickerUi();
+  if ($('folders-dialog').open) $('folders-dialog').close();
+  if (back && back.isConnected) back.focus({preventScroll:true});
+}
+
 function openFolderPicker(target, initialPath = null, onPick = null) {
   pickerTarget = target;
   pickerCallback = onPick;
   pickerFolder = null;
+  foldersReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const windows = /Windows/i.test(navigator.userAgent);
   const targetPath = target ? pathInput(target) || pickedWorkspace?.path || saveSession?.folder || '' : '';
   const path = initialPath || targetPath || (windows ? '::drives::' : '');
@@ -351,7 +371,19 @@ function openFolderPicker(target, initialPath = null, onPick = null) {
   $('folder-path').value = path === '::drives::' ? '' : path;
   $('folder-list').replaceChildren();
   resetFolderTree(windows);
-  $('folders-dialog').showModal();
+  if (!target) {
+    // Library picker is non-modal: native modal inert cleanup can leave the
+    // freshly rendered library inert when the picker closes during navigation.
+    $('folders-dialog').classList.add('nonmodal');
+    $('folders-overlay').hidden = false;
+    foldersPrevOverflow = document.documentElement.style.overflow;
+    document.documentElement.style.overflow = 'hidden';
+    $('folders-dialog').show();
+    $('folder-path').focus({preventScroll:true});
+  } else {
+    hideFolderPickerUi();
+    $('folders-dialog').showModal();
+  }
   browseFolders(path);
 }
 
@@ -388,17 +420,26 @@ $('folder-tree').addEventListener('click', event => {
 });
 $('pick-folder').onclick = () => {
   if (!pickerFolder) return;
-  if (pickerCallback) {
-    const callback = pickerCallback;
-    const chosen = pickerFolder;
-    $('folders-dialog').close();
-    callback(chosen);
-    return;
-  }
-  $(pickerTarget).value = pickerFolder;
+  const callback = pickerCallback, chosen = pickerFolder, target = pickerTarget;
+  foldersReturnFocus = null;
+  hideFolderPickerUi();
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   $('folders-dialog').close();
-  if (pickerTarget === 'workspace') confirmWorkspace();
+  if (callback) { callback(chosen); return; }
+  $(target).value = chosen;
+  if (target === 'workspace') confirmWorkspace();
   else { editedFolder = true; updateSaveOptions(); }
 };
-$('cancel-folder').onclick = () => $('folders-dialog').close();
-$('folders-dialog').addEventListener('close', () => { folderRequest++; treeToken++; pickerCallback = null; pickerTarget = ''; treeCache.clear(); treeLoading.clear(); treeExpanded.clear(); treeSelected = null; $('folder-tree').replaceChildren(); });
+$('cancel-folder').onclick = cancelFolderPicker;
+$('folders-overlay').onclick = cancelFolderPicker;
+$('folders-dialog').addEventListener('keydown', event => {
+  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancelFolderPicker(); return; }
+  if (event.key !== 'Tab' || $('folders-dialog').matches(':modal')) return;
+  const focusable = [...$('folders-dialog').querySelectorAll('button,input,select,textarea,[tabindex]:not([tabindex="-1"])')]
+    .filter(el => !el.disabled && !el.hidden && el.offsetParent !== null);
+  if (!focusable.length) return;
+  const first = focusable[0], last = focusable[focusable.length - 1];
+  if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+});
+$('folders-dialog').addEventListener('close', () => { folderRequest++; treeToken++; pickerCallback = null; pickerTarget = ''; foldersReturnFocus = null; treeCache.clear(); treeLoading.clear(); treeExpanded.clear(); treeSelected = null; hideFolderPickerUi(); $('folder-tree').replaceChildren(); });

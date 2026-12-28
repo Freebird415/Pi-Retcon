@@ -830,6 +830,76 @@ def motion_cases(browser, url, folder):
     assert page.evaluate("() => getComputedStyle(document.querySelector('button')).transitionDuration") in ('0s', '0s, 0s, 0s')
     page.close()
 
+def picker_click_flow(browser, url, folder):
+    """Human-paced picker flow with motion enabled: closing the picker must leave
+    the freshly rendered library clickable (both workspace and JSONL modes)."""
+    ws = folder / 'picker-ws'
+    ws.mkdir()
+    (ws / 'child').mkdir()
+    bucket = server.workspace_bucket(ws)
+    bucket.mkdir()
+    session = bucket / 'picker.jsonl'
+    session.write_text(''.join(json.dumps(row) + '\n' for row in [
+        {'type': 'session', 'version': 3, 'id': 'picker', 'cwd': str(ws)},
+        {'type': 'message', 'id': 'u', 'parentId': None, 'timestamp': '2026-06-01T12:00:00Z',
+         'message': {'role': 'user', 'content': 'Synthetic picker session'}},
+    ]), encoding='utf-8')
+    page = browser.new_page(locale='en-US', viewport={'width': 1280, 'height': 900},
+                            reduced_motion='no-preference')
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.goto(url)
+    expect(page.get_by_role('heading', name='Recent conversations', exact=True)).to_be_visible()
+
+    def pick(directory):
+        page.locator('[data-pick-directory]').click()
+        expect(page.locator('#folders-dialog')).to_be_visible()
+        expect(page.locator('#folders-overlay')).to_be_visible()
+        page.wait_for_timeout(350)
+        page.locator('#folder-path').fill(str(directory))
+        page.locator('#folder-path').press('Enter')
+        expect(page.locator('#pick-folder')).to_be_enabled()
+        page.wait_for_timeout(350)
+        page.locator('#pick-folder').click()
+        expect(page.locator('#folders-dialog')).to_be_hidden()
+        page.wait_for_timeout(350)
+        expect(page.locator('#folders-overlay')).to_be_hidden()
+        assert page.evaluate("() => document.documentElement.style.overflow") == ''
+
+    pick(ws)
+    expect(page.get_by_role('heading', name='Folder', exact=True)).to_be_visible()
+    # Real pointer click on a freshly rendered row; inertness would make it hit <main>.
+    row = page.locator('#file-list [data-workspace]').first
+    box = row.bounding_box()
+    assert box
+    page.mouse.click(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+    expect(page.locator('.workspace-caption')).to_have_text(str(ws / 'child'))
+    page.locator('.library-tools [data-workspace]').click()
+    expect(page.locator('.workspace-caption')).to_have_text(str(ws))
+    page.locator('#file-list [data-file]').click()
+    expect(page.locator('#editor')).to_be_visible()
+    page.locator('#back').click()
+    expect(page.locator('#library')).to_be_visible()
+
+    page.locator('#mode-jsonl').click()
+    expect(page.get_by_role('heading', name='Files', exact=True)).to_be_visible()
+    pick(ws)
+    row = page.locator('#file-list [data-dir]').first
+    box = row.bounding_box()
+    assert box
+    page.mouse.click(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+    expect(page.locator('#location')).to_have_value(str(ws / 'child'))
+
+    page.locator('[data-pick-directory]').click()
+    expect(page.locator('#folders-dialog')).to_be_visible()
+    page.keyboard.press('Escape')
+    expect(page.locator('#folders-dialog')).to_be_hidden()
+    expect(page.locator('#folders-overlay')).to_be_hidden()
+    assert page.evaluate("() => document.documentElement.style.overflow") == ''
+    page.close()
+    assert not errors, errors
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--screenshots', type=Path)
@@ -863,6 +933,7 @@ def main():
                 page.close()
                 edge_cases(browser, url, root)
                 motion_cases(browser, url, root)
+                picker_click_flow(browser, url, root)
                 browser.close()
             finally:
                 http.shutdown()

@@ -89,6 +89,7 @@
   /* Dialogs. */
   dialog[open]{animation:motion-dialog var(--dur-3) var(--ease-out)}
   dialog::backdrop{animation:motion-backdrop var(--dur-2) var(--ease-out)}
+  #folders-overlay:not([hidden]){animation:motion-backdrop var(--dur-2) var(--ease-out)}
   .mode:hover{transform:translateY(-1px)}
   .mode:has(:checked){box-shadow:0 0 0 1px #ecd9aa33}
   #delete-items label:hover,.accept-risk:hover{background:#2a2d33}
