@@ -5,6 +5,7 @@ Requires Playwright for Python and a local Google Chrome. Uses synthetic data on
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -229,9 +230,17 @@ def exercise(page, url, path, rows, screenshots):
     group('leftNext').click()
     record('switch').get_by_role('button', name='Delete record').click()
     page.get_by_role('button', name='Delete in draft').click()
-    expect(record('switch')).to_have_count(0)
-    page.locator('#undo-removal').click()
+    # A deleted record stays in place: greyed out, read-only, one way back.
     expect(record('switch')).to_be_visible()
+    expect(record('switch')).to_have_class(re.compile(r'\bremoved\b'))
+    expect(record('switch').get_by_role('button', name='Delete record')).to_have_count(0)
+    expect(record('switch').get_by_role('button', name='Cancel deletion')).to_have_count(1)
+    expect(page.locator(f'#outline .outline-row.removed [data-jump-row="{rows["switch"]}"]')).to_have_count(1)
+    # The branch rail marks the turn as changed.
+    expect(page.locator('.rail .node[aria-current=true]')).to_have_class(re.compile(r'\bchanged\b'))
+    page.locator('#undo-removal').click()
+    expect(record('switch')).not_to_have_class(re.compile(r'\bremoved\b'))
+    expect(record('switch').get_by_role('button', name='Delete record')).to_have_count(1)
     page.locator('#select-turns').click()
     page.locator(f'#delete-items input[value="{rows["rightNext"]}"]').check()
     page.get_by_role('button', name='Delete in draft').click()
@@ -412,10 +421,12 @@ def edge_cases(browser, url, folder):
     record.get_by_text('Agent thinking', exact=True).click()
     record.get_by_role('button', name='Delete this reasoning block').click()
     page.get_by_role('button', name='Delete in draft').click()
-    expect(page.locator('article[data-entry="2"]')).to_have_count(0)
+    expect(page.locator('article[data-entry="2"]')).to_be_visible()
+    expect(page.locator('article[data-entry="2"]')).to_have_class(re.compile(r'\bremoved\b'))
     expect(page.locator('#removed-panel')).to_be_visible()
-    page.locator('#removed-list button[data-restore-record="2"]').click()
+    page.locator('article[data-entry="2"]').get_by_role('button', name='Cancel deletion').click()
     expect(record).to_be_visible()
+    expect(record).not_to_have_class(re.compile(r'\bremoved\b'))
     record.get_by_role('button', name='Edit JSON').click()
     restored = record.locator('textarea[data-raw]').input_value()
     assert json.loads(restored)['meta'] == 'keep' and 'only thought' in restored
@@ -541,6 +552,30 @@ def edge_cases(browser, url, folder):
     expect(page.locator('#counts')).to_contain_text('Unsaved')
     exported = json.loads(save_file.with_stem('ws_source_edited').read_text(encoding='utf-8').splitlines()[0])
     assert exported['cwd'] == str(workspace)
+    check_errors(page, errors)
+
+    # Changed and deleted states coexist, and every step can be undone.
+    page, errors = fresh(turn_file)
+    card = page.locator('article[data-entry="2"]')
+    card.get_by_role('textbox', name='Entry 2 · Agent reply').fill('edited before deletion')
+    expect(page.locator('#outline .outline-row.changed')).to_have_count(1)
+    expect(card.locator('.record-badge.edited')).to_be_visible()
+    expect(card.locator('.part.changed')).to_have_count(1)
+    card.get_by_role('button', name='Delete record').click()
+    page.get_by_role('button', name='Delete in draft').click()
+    expect(card).to_have_class(re.compile(r'\bremoved\b'))
+    expect(card.locator('.record-badge.edited')).to_be_visible()
+    expect(card.locator('.record-badge.removed')).to_be_visible()
+    expect(card.locator('textarea')).to_have_count(0)
+    expect(card.get_by_text('edited before deletion', exact=True)).to_be_visible()
+    expect(page.locator('#outline .outline-row.removed')).to_have_count(1)
+    card.get_by_role('button', name='Cancel deletion').click()
+    expect(card).not_to_have_class(re.compile(r'\bremoved\b'))
+    expect(card.get_by_role('textbox', name='Entry 2 · Agent reply')).to_have_value('edited before deletion')
+    expect(card.locator('.record-badge.removed')).to_be_hidden()
+    card.get_by_role('button', name='Revert').click()
+    expect(card.get_by_role('textbox', name='Entry 2 · Agent reply')).to_have_value('answer one')
+    expect(card.locator('.record-badge.edited')).to_be_hidden()
     check_errors(page, errors)
 
     # The shared folder dialog still fills the Save As workspace target after library use.

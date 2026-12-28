@@ -94,6 +94,9 @@ const english = {
   '工作区由另存为设置决定：并列保存沿用原工作区，自定义另存为使用所选工作区。要精确改会话头可编辑完整 JSON。': 'The Save as dialog controls the workspace: Save alongside source keeps the original workspace, and Custom save uses the selected workspace. Edit the full JSON to change the stored header directly.',
   '显示整条记录，不受内容筛选影响': 'Shows the whole record and is not affected by content filters',
   '（空助手消息已规范化移除）': '(Empty assistant message normalized away)',
+  '取消删除': 'Cancel deletion', '已删除': 'Deleted', '已删除 {n} 条': 'Deleted: {n}',
+  '此记录已删除，只读；取消删除后可继续编辑。': 'This record is deleted and read-only. Cancel the deletion to edit it again.',
+  '已删除的记录': 'Deleted records',
   '工作区：{path}（会话头编辑的 cwd 会被覆盖，导出后仍视为未保存）': 'Workspace: {path} (the edited header cwd will be overridden; the draft will still count as unsaved)',
   '副本已保存，但会话头中的工作区修改被另存设置覆盖，仍标记为未保存。': 'The copy was saved, but the Save as setting overrode the edited header workspace. The draft is still marked unsaved.',
 };

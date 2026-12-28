@@ -287,6 +287,39 @@ function emptyAfterThinking(i) {
 }
 function isRemoved(i) { return state.hiddenRows.has(i); }
 
+function nearestSurvivingAncestor(row) {
+  let parent = state.fullGraph.nodes.get(row)?.parent ?? null;
+  while (parent !== null && state.hiddenRows.has(parent)) parent = state.fullGraph.nodes.get(parent)?.parent ?? null;
+  return parent;
+}
+
+function removedGroup(row) {
+  if (!state.fullGraph.nodes.has(row)) return null;
+  const turn = state.fullGraph.nodes.get(row).turn;
+  const ancestor = nearestSurvivingAncestor(row);
+  const owner = ancestor === null ? undefined : state.graph.owners.get(ancestor);
+  if (owner !== undefined && state.graph.groups.get(owner)?.turn === turn) return owner;
+  for (const [id, group] of state.graph.groups) if (group.turn === turn) return id;
+  return null;
+}
+
+function removedRowsForGroup(groupId) {
+  if (groupId === null || groupId === undefined) return [];
+  return [...state.hiddenRows].filter(row => removedGroup(row) === groupId).sort((a, b) => a - b);
+}
+
+function orphanRemovedRows() {
+  return [...state.hiddenRows].filter(row => removedGroup(row) === null).sort((a, b) => a - b);
+}
+
+function restoreRecord(i) {
+  state.undo = null;
+  if (state.removed.has(i)) state.removed.delete(i);
+  else if (state.normalizedPrevious.has(i)) setDraft(i, state.normalizedPrevious.get(i));
+  else setDraft(i, state.lines[i]);
+  refreshAfterChange(i);
+}
+
 function leafUnder(index) {
   if (index === null || !state.graph.nodes.has(index)) return state.graph.active;
   let leaf = index;
@@ -302,6 +335,9 @@ function refreshGraph(prefer = state.cursor) {
   for (const i of state.edits.keys()) if (emptyAfterThinking(i)) state.hiddenRows.add(i);
   const graphLines = state.lastValid.map((entry, i) => isRemoved(i) ? state.original[i] ?? entry : entry);
   state.graph = buildSessionGraph(graphLines, state.hiddenRows);
+  // The un-stitched graph keeps deleted records addressable so the editor can
+  // still show them (greyed out) and tell which branch they belonged to.
+  state.fullGraph = buildSessionGraph(state.lastValid);
   const active = pathTo(state.graph.active, state.graph);
   state.cursor = state.graph.nodes.has(prefer) && !isRemoved(prefer) ? prefer :
     priorPath.findLast(i => state.graph.nodes.has(i) && !isRemoved(i)) ??
@@ -389,7 +425,7 @@ function stepRound(dir) {
 
 function updateCounts() {
   const dirty = new Set([...state.edits.keys(), ...state.removed]);
-  const owner = i => state.graph.nodes.get(i)?.turn ?? i;
+  const owner = i => state.fullGraph?.nodes.get(i)?.turn ?? state.graph.nodes.get(i)?.turn ?? i;
   const changed = new Set([...dirty].filter(i => i !== 0).map(owner));
   $('counts').textContent = [t('{n} 轮', {n:state.graph.turns.size - Number(state.graph.turns.has(0))}),
     changed.size && t('{n} 轮已修改', {n:changed.size}), dirty.has(0) && t('设置已修改'), hasUnsaved() && t('未保存')].filter(Boolean).join(' · ');
@@ -469,6 +505,7 @@ function editEntry(event) {
   const card = input.closest('[data-entry]');
   if (!card || input.tagName !== 'TEXTAREA') return;
   const i = Number(card.dataset.entry), rawMode = 'raw' in input.dataset;
+  if (isRemoved(i)) return notice(t('此记录已删除，只读；取消删除后可继续编辑。'));
   const previous = state.edits.get(i) ?? state.lines[i];
   const before = parse(previous);
   let raw = input.value;
@@ -503,12 +540,20 @@ function editEntry(event) {
     return;
   }
   card.classList.toggle('changed', state.edits.has(i));
-  card.querySelector('.record-badge').hidden = !state.edits.has(i);
-  card.querySelector('[data-reset]').hidden = !state.edits.has(i);
+  const edited = card.querySelector('.record-badge.edited');
+  if (edited) edited.hidden = !state.edits.has(i);
+  const resetButton = card.querySelector('[data-reset]');
+  if (resetButton) resetButton.hidden = !state.edits.has(i);
   const invalid = card.querySelector('[data-invalid]');
   const toggle = card.querySelector('[data-toggle]');
   if (invalid) invalid.hidden = !!state.entries[i];
   if (toggle) toggle.disabled = !state.entries[i];
+  // Keep the per-field highlight in step with the text being typed.
+  const current = partsFor(state.entries[i]);
+  for (const detail of card.querySelectorAll('details.part[data-part]')) {
+    const part = current.find(item => item.id === detail.dataset.part);
+    if (part) detail.classList.toggle('changed', partChanged(i, part));
+  }
   renderRail(); renderOutline(); renderRemoved(); updateCounts(); scheduleCheck();
 }
 
@@ -595,6 +640,7 @@ function clickRound(event) {
   const card = button.closest('[data-entry]');
   if (!card) return;
   const i = Number(card.dataset.entry);
+  if ('restoreRecord' in button.dataset) return restoreRecord(i);
   if ('branchHere' in button.dataset) return openSaveDialog(i);
   if ('removeRecord' in button.dataset) return openRemoval('record', i);
   if ('removeThought' in button.dataset) return openRemoval('thought', i, Number(button.dataset.removeThought));
@@ -840,13 +886,7 @@ $('check-list').onclick = event => {
 };
 $('removed-list').onclick = event => {
   const button = event.target.closest('[data-restore-record]');
-  if (!button) return;
-  const i = Number(button.dataset.restoreRecord);
-  state.undo = null;
-  if (state.removed.has(i)) state.removed.delete(i);
-  else if (state.normalizedPrevious.has(i)) setDraft(i, state.normalizedPrevious.get(i));
-  else setDraft(i, state.lines[i]);
-  refreshAfterChange(i);
+  if (button) restoreRecord(Number(button.dataset.restoreRecord));
 };
 $('undo-removal').onclick = undoRemoval;
 $('select-turns').onclick = () => openRemoval('turns');

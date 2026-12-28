@@ -68,7 +68,8 @@
 
   /* Records, checks, and panels. */
   .record{animation:motion-card var(--dur-3) var(--ease-out) both;animation-delay:calc(var(--i,0) * 20ms)}
-  .record.changed{transition:border-color var(--dur-2) var(--ease-out)}
+  .record{transition:background-color var(--dur-2) var(--ease-out),border-color var(--dur-2) var(--ease-out),opacity var(--dur-2) var(--ease-out)}
+  .record-badge,.part.changed,.outline-row>button{transition:color var(--dur-2) var(--ease-out),background-color var(--dur-2) var(--ease-out),box-shadow var(--dur-2) var(--ease-out)}
   #removed-panel:not([hidden]),#result:not([hidden]){animation:motion-result var(--dur-3) var(--ease-out)}
   #notice:not(:empty),#editor-notice:not(:empty){animation:motion-rise var(--dur-2) var(--ease-out)}
   .tooltip:not([hidden]){animation:motion-tip var(--dur-2) var(--ease-out)}

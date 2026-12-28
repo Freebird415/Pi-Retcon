@@ -29,7 +29,8 @@ function groupDescription(group) {
   const title = turnTitle(group.turn);
   const excerpt = group.turn ? userPreview(entry) : t('会话设置 · 会话头与初始配置');
   const choice = group.id !== group.turn ? ` · #${group.id}` : '';
-  return `${title}${choice} · ${excerpt}${group.items.some(i => state.edits.has(i)) ? ` · ${t('已修改')}` : ''}`;
+  const removed = removedRowsForGroup(group.id).length;
+  return `${title}${choice} · ${excerpt}${group.items.some(i => state.edits.has(i)) ? ` · ${t('已修改')}` : ''}${removed ? ` · ${t('已删除 {n} 条', {n:removed})}` : ''}`;
 }
 
 function renderRail() {
@@ -54,6 +55,11 @@ function renderRail() {
     return `<path class="link${path.has(a) && path.has(b) ? ' active-path' : ''}" pathLength="1" d="M${x} ${cy(start)} H${x + 12} V${cy(end)} H${end.x + 8}"/>`;
   }).join('');
   const current = currentGroup()?.id;
+  const removedIn = new Map();
+  for (const row of state.hiddenRows) {
+    const owner = removedGroup(row);
+    if (owner !== null) removedIn.set(owner, (removedIn.get(owner) ?? 0) + 1);
+  }
   const signature = `${layout.order.join(',')}|${layout.edges.map(edge => edge.join('>')).join(',')}`;
   const structural = state.railSignature !== signature;
   state.railSignature = signature;
@@ -62,7 +68,7 @@ function renderRail() {
     const name = group.turn ? `${String(turn.number).padStart(2,'0')}${id !== group.turn ? '·' : ''}` : t('设置');
     const folded = collapsed.has(id), hasChildren = group.children.length > 1 || folded;
     return `<span class="tree-slot" style="left:${box.x + 8}px;top:${cy(box) - 15}px;width:${box.width}px;--i:${index}">
-      <button type="button" class="node${path.has(id) ? ' active-path' : ''}${group.items.some(i => state.edits.has(i)) ? ' changed' : ''}" data-group="${id}" aria-label="${esc(groupDescription(group))}" ${current === id ? 'aria-current="true"' : ''}><span class="node-label">${esc(name)}</span></button>
+      <button type="button" class="node${path.has(id) ? ' active-path' : ''}${group.items.some(i => state.edits.has(i)) || removedIn.has(id) ? ' changed' : ''}" data-group="${id}" aria-label="${esc(groupDescription(group))}" ${current === id ? 'aria-current="true"' : ''}><span class="node-label">${esc(name)}</span></button>
       ${hasChildren ? `<button type="button" class="tree-fold" data-fold-group="${id}" aria-expanded="${!folded}" aria-label="${esc(t(folded ? '展开分支' : '收起分支'))}">${folded ? '+' : '−'}</button>` : ''}</span>`;
   }).join('');
   rail.classList.toggle('rail-fresh', structural);
@@ -180,38 +186,67 @@ function visibleParts(i) { return partsFor(state.entries[i]).filter(part => stat
 function detailKey(i, id) { return `${i}:${id}`; }
 function openedTag(i, id, fallback) { return (state.foldState.get(detailKey(i,id)) ?? fallback) ? 'open' : ''; }
 
-function fragmentHTML(i, part) {
+function valueAt(entry, path) {
+  let value = entry;
+  for (const key of path) {
+    if (!value || typeof value !== 'object' || !Object.hasOwn(value, key)) return undefined;
+    value = value[key];
+  }
+  return value;
+}
+
+function partChanged(i, part) {
+  if (!part.path || !state.edits.has(i)) return false;
+  const before = valueAt(state.original[i], part.path);
+  const after = valueAt(state.entries[i], part.path);
+  return JSON.stringify(before ?? null) !== JSON.stringify(after ?? null);
+}
+
+function fragmentHTML(i, part, locked = false) {
   const label = esc(part.label), key = detailKey(i, part.id);
   const value = part.value;
   const fragment = value !== undefined && typeof value !== 'string' ? esc((JSON.stringify(value) ?? '').slice(0, 2400)) : '';
   const preview = part.preview !== undefined ? esc((JSON.stringify(part.preview, null, 2) ?? '').slice(0, 2400)) : '';
   const rows = typeof value === 'string' ? Math.max(2, Math.min(11, Math.ceil(value.length / 100) + value.split('\n').length - 1)) : 2;
-  const readonly = part.readonly ? `<pre class="preview">${esc(typeof value === 'string' ? value : JSON.stringify(value, null, 2) ?? '')}</pre><small class="dim">${t('工作区由另存为设置决定：并列保存沿用原工作区，自定义另存为使用所选工作区。要精确改会话头可编辑完整 JSON。')}</small>` : '';
-  return `<details class="part" data-fold-key="${key}" data-part="${part.id}" ${openedTag(i,part.id,part.open)}>
+  const text = esc(typeof value === 'string' ? value : JSON.stringify(value, null, 2) ?? '');
+  const readonly = locked
+    ? `<pre class="preview">${text}</pre>`
+    : part.readonly ? `<pre class="preview">${text}</pre><small class="dim">${t('工作区由另存为设置决定：并列保存沿用原工作区，自定义另存为使用所选工作区。要精确改会话头可编辑完整 JSON。')}</small>` : '';
+  return `<details class="part${partChanged(i, part) ? ' changed' : ''}" data-fold-key="${key}" data-part="${part.id}" ${openedTag(i,part.id,part.open)}>
     <summary><b>${label}</b></summary><div class="part-body">
     ${readonly || (typeof value === 'string' && part.path ? `<textarea spellcheck="false" rows="${rows}" data-field="${esc(JSON.stringify(part.path))}" aria-label="${esc(t('条目 {n} · {field}',{n:i,field:part.label}))}">\n${esc(value)}</textarea>`
       : fragment && part.path ? `<pre class="preview">${fragment}</pre>` : `<small class="dim">${t('用 JSON 编辑完整条目。')}</small>`)}
     ${preview ? `<pre class="preview">${preview}</pre>` : ''}
-    ${part.thought !== undefined ? `<div class="lineup"><button class="quiet" data-remove-thought="${part.thought}">${t('删除此思考块')}</button></div>` : ''}</div></details>`;
+    ${part.thought !== undefined && !locked ? `<div class="lineup"><button class="quiet" data-remove-thought="${part.thought}">${t('删除此思考块')}</button></div>` : ''}</div></details>`;
 }
 
 function recordHTML(i) {
   const entry = state.entries[i];
+  const removed = isRemoved(i);
   const parts = partsFor(entry), matches = parts.filter(part => state.filters.has(part.kind));
-  if (matches.length === 0) return '';
-  const raw = state.rawModes.has(i) || !entry || matches.every(part => part.path === null);
+  // A deleted record stays visible whatever the filters say, so the draft stays readable.
+  if (!removed && matches.length === 0) return '';
+  const shown = removed ? parts : matches;
+  const raw = state.rawModes.has(i) || !entry || shown.every(part => part.path === null);
   const changed = state.edits.has(i);
   const filteredRaw = raw && parts.some(part => !state.filters.has(part.kind));
+  const json = state.edits.get(i) ?? state.lines[i];
   const body = raw ? `<details class="part" data-fold-key="${i}:raw" data-part="raw" ${openedTag(i,'raw',true)}>
     <summary><b>${t('完整 JSON')}</b>${filteredRaw ? `<small class="warn">${esc(t('显示整条记录，不受内容筛选影响'))}</small>` : ''}</summary><div class="part-body">
-    <textarea class="raw" rows="9" aria-label="${t('条目 {n} 的完整 JSON', {n:i})}" data-raw="${i}" spellcheck="false">\n${esc(state.edits.get(i) ?? state.lines[i])}</textarea>
-    <small class="warn" data-invalid ${entry ? 'hidden' : ''}>${t('请输入包含 type 字段的有效 JSON 对象。')}</small></div></details>` : matches.map(part => fragmentHTML(i, part)).join('');
-  return `<article class="record${changed ? ' changed' : ''}" data-entry="${i}"><div class="lineup record-head">
-    <div class="lineup"><h3>${esc(recordLabel(entry))}</h3><small>${esc(recordHint(entry))}</small><small class="mono">#${i}</small><small class="record-badge" ${changed ? '' : 'hidden'}>${t('已修改')}</small></div>
-    <div class="lineup"><button type="button" data-reset ${changed ? '' : 'hidden'}>${t('还原')}</button>
+    ${removed ? `<pre class="preview raw-preview">${esc(json)}</pre>`
+      : `<textarea class="raw" rows="9" aria-label="${t('条目 {n} 的完整 JSON', {n:i})}" data-raw="${i}" spellcheck="false">\n${esc(json)}</textarea>
+    <small class="warn" data-invalid ${entry ? 'hidden' : ''}>${t('请输入包含 type 字段的有效 JSON 对象。')}</small>`}</div></details>`
+    : shown.map(part => fragmentHTML(i, part, removed)).join('');
+  const badges = `<small class="record-badge edited" ${changed ? '' : 'hidden'}>${t('已修改')}</small><small class="record-badge removed" ${removed ? '' : 'hidden'}>${t('已删除')}</small>`;
+  const actions = removed
+    ? `<button type="button" data-restore-record="${i}">${t('取消删除')}</button>`
+    : `<button type="button" data-reset ${changed ? '' : 'hidden'}>${t('还原')}</button>
     ${parts.some(part => part.path && !part.readonly) || parts.some(part => part.readonly) || state.rawModes.has(i) ? `<button type="button" data-toggle="${raw ? 'form' : 'raw'}" ${!entry ? 'disabled' : ''}>${t(raw ? '返回表单' : '编辑 JSON')}</button>` : ''}
     ${i ? `<button type="button" data-branch-here>${t('另存至此')}</button>` : ''}
-    <button type="button" data-remove-record>${t('删除记录')}</button></div></div><div data-row-checks="${i}" hidden></div>${body}</article>`;
+    <button type="button" data-remove-record>${t('删除记录')}</button>`;
+  return `<article class="record${changed ? ' changed' : ''}${removed ? ' removed' : ''}" data-entry="${i}"><div class="lineup record-head">
+    <div class="lineup"><h3>${esc(recordLabel(entry))}</h3><small>${esc(recordHint(entry))}</small><small class="mono">#${i}</small>${badges}</div>
+    <div class="lineup">${actions}</div></div>${removed ? `<p class="removed-note">${t('此记录已删除，只读；取消删除后可继续编辑。')}</p>` : ''}<div data-row-checks="${i}" hidden></div>${body}</article>`;
 }
 
 function renderFilters() {
@@ -224,32 +259,40 @@ function groupRoundRows(group) {
   return pathTo(groupEnd(group)).filter(i => state.graph.nodes.get(i).turn === group.turn && !isRemoved(i));
 }
 
+function orphanSection() {
+  const orphans = orphanRemovedRows();
+  if (!orphans.length) return '';
+  return `<section class="orphan-removed"><h3>${t('已删除的记录')}</h3>${orphans.map(recordHTML).join('')}</section>`;
+}
+
 function renderRound() {
   const group = currentGroup();
   if (!group) {
-    $('round').innerHTML = `<p class="dim">${t('这个文件没有会话条目。')}</p>`;
+    $('round').innerHTML = `<p class="dim">${t('这个文件没有会话条目。')}</p>${orphanSection()}`;
     renderOutline();
     return;
   }
   const rows = groupRoundRows(group);
-  const signature = [group.id, rows.join(','), [...state.filters].join(''), state.rawModes.size].join('|');
+  const ghosts = removedRowsForGroup(group.id);
+  const all = [...new Set([...rows, ...ghosts])].sort((a, b) => a - b);
+  const signature = [group.id, all.join(','), [...state.filters].join(''), state.rawModes.size].join('|');
   const structural = state.roundSignature !== signature;
   state.roundSignature = signature;
   const stamp = state.entries[group.turn]?.timestamp ?? state.entries[rows[0]]?.timestamp;
   const time = typeof stamp === 'string' && !Number.isNaN(Date.parse(stamp)) ? new Date(stamp).toLocaleString(document.documentElement.lang, {hour12:false}) : '';
-  const content = rows.map(recordHTML).join('');
+  const content = all.map(recordHTML).join('');
   const branch = browsedBranch();
   const turns = [...new Set(branch.map(i => state.graph.nodes.get(i).turn))];
   const currentTurn = turns.indexOf(group.turn);
   const hasThought = state.graph.turns.get(group.turn)?.items.some(i => thoughtIndices(state.entries[i]).length);
   $('round').innerHTML = `<div class="lineup round-head"><div><h2>${turnTitle(group.turn)}</h2>
-    <p class="dim">${[time, t('条目：{n}', {n:rows.length})].filter(Boolean).join(' · ')}</p></div>
+    <p class="dim">${[time, t('条目：{n}', {n:rows.length}), ghosts.length ? t('已删除 {n} 条', {n:ghosts.length}) : ''].filter(Boolean).join(' · ')}</p></div>
     <div class="lineup"><button id="prev-round" ${currentTurn <= 0 ? 'disabled' : ''}>${t('‹ 上一轮')}</button>
     <button id="next-round" ${currentTurn >= turns.length - 1 ? 'disabled' : ''}>${t('下一轮 ›')}</button>
     ${content ? '<button id="fold-round"></button>' : ''}
     ${hasThought ? `<button id="clear-round-thinking">${t('删除本轮思考')}</button>` : ''}
     ${group.turn ? `<button id="delete-current-turn">${t('删除本轮')}</button>` : ''}</div></div>
-    ${content || `<p class="filter-empty">${t(rows.length ? '筛选后没有可见内容。' : '这个文件没有会话条目。')}</p>`}`;
+    ${content || `<p class="filter-empty">${t(rows.length ? '筛选后没有可见内容。' : '这个文件没有会话条目。')}</p>`}${orphanSection()}`;
   window.motion?.index($('round'), '.record', 12);
   if (structural) window.motion?.rise($('round'), {distance: 8, duration: 240});
   updateFoldButton();
@@ -269,9 +312,12 @@ function renderOutline() {
   const group = currentGroup();
   const turn = state.graph.turns.get(group?.turn);
   const children = new Map(), nearest = new Map(), visible = new Map();
-  for (const i of turn?.items ?? []) {
-    const parent = nearest.get(state.graph.nodes.get(i).parent) ?? null;
-    const parts = isRemoved(i) ? [] : visibleParts(i);
+  const removed = [...state.hiddenRows].filter(i => state.fullGraph.nodes.get(i)?.turn === group?.turn);
+  const rowsInTurn = [...new Set([...(turn?.items ?? []), ...removed])].sort((a, b) => a - b);
+  const parentOf = i => isRemoved(i) ? nearestSurvivingAncestor(i) : state.graph.nodes.get(i).parent;
+  for (const i of rowsInTurn) {
+    const parent = nearest.get(parentOf(i)) ?? null;
+    const parts = isRemoved(i) ? partsFor(state.entries[i]) : visibleParts(i);
     if (!parts.length) { nearest.set(i, parent); continue; }
     visible.set(i, parts);
     nearest.set(i, i);
@@ -282,6 +328,7 @@ function renderOutline() {
   const root = children.get(null) ?? [];
   const stack = [...root].reverse().map(i => [i,0]);
   const html = [];
+  const keys = [];
   while (stack.length) {
     const [i, depth] = stack.pop();
     const parts = visible.get(i), rest = children.get(i) ?? [], collapsed = state.outlineFold.has(i);
@@ -290,13 +337,17 @@ function renderOutline() {
     const toggle = rest.length > 1 ? `<button data-fold-outline="${i}" aria-expanded="${!collapsed}" aria-label="${t(collapsed ? '展开分支' : '收起分支')}">${collapsed ? '+' : '−'}</button>` : '';
     const one = parts.length === 1 ? parts[0] : null;
     const label = one ? (one.kind === 'thinking' || one.kind === 'call' || one.kind === 'reply' ? one.label : record) : record;
-    html.push(`<div class="outline-row" style="--indent:${indent}px">${toggle}<button data-jump-row="${i}" data-jump-part="${one?.id ?? ''}" ${state.cursor === i ? 'aria-current="true"' : ''}><small class="mono">#${i}</small> ${esc(label)}${onPath.has(i) ? '' : ' ↳'}</button></div>`);
-    if (!one) for (const part of parts) html.push(`<div class="outline-row part-node" style="--indent:${indent + 10}px"><button data-jump-row="${i}" data-jump-part="${part.id}">${esc(part.label)}</button></div>`);
+    const rowState = `${state.edits.has(i) ? ' changed' : ''}${isRemoved(i) ? ' removed' : ''}`;
+    keys.push(`${i}:${depth}:${parts.map(part => part.id).join(',')}`);
+    html.push(`<div class="outline-row${rowState}" style="--indent:${indent}px">${toggle}<button data-jump-row="${i}" data-jump-part="${one?.id ?? ''}" ${state.cursor === i ? 'aria-current="true"' : ''}><small class="mono">#${i}</small> ${esc(label)}${onPath.has(i) ? '' : ' ↳'}</button></div>`);
+    if (!one) for (const part of parts) html.push(`<div class="outline-row part-node${partChanged(i, part) ? ' changed' : ''}" style="--indent:${indent + 10}px"><button data-jump-row="${i}" data-jump-part="${part.id}">${esc(part.label)}</button></div>`);
     if (!collapsed || rest.length < 2) for (let n = rest.length - 1; n >= 0; n--) stack.push([rest[n], depth + Number(rest.length > 1)]);
   }
   const markup = html.join('') || `<p class="outline-empty">${t('筛选后没有可见内容。')}</p>`;
-  const structural = state.outlineSignature !== markup;
-  state.outlineSignature = markup;
+  // Only a structural change animates; state colours alone must stay calm while typing.
+  const key = keys.join('|');
+  const structural = state.outlineSignature !== key;
+  state.outlineSignature = key;
   const scroll = nav.scrollTop;
   nav.innerHTML = markup;
   nav.scrollTop = scroll;
@@ -358,7 +409,7 @@ function renderRemoved() {
   const removed = [...state.hiddenRows].sort((a,b) => a-b);
   $('removed-panel').hidden = !removed.length;
   $('removed-summary').textContent = t('草稿已移除 {n} 条记录', {n:removed.length});
-  $('removed-list').innerHTML = removed.map(i => `<li><span class="mono">#${i}</span> ${esc(recordLabel(state.entries[i] ?? state.original[i]))}${state.normalizedPrevious.has(i) ? ` <small class="dim">${esc(t('（空助手消息已规范化移除）'))}</small>` : ''} <button data-restore-record="${i}">${t('恢复')}</button></li>`).join('');
+  $('removed-list').innerHTML = removed.map(i => `<li><span class="mono">#${i}</span> ${esc(recordLabel(state.entries[i] ?? state.original[i]))}${state.normalizedPrevious.has(i) ? ` <small class="dim">${esc(t('（空助手消息已规范化移除）'))}</small>` : ''} <button data-restore-record="${i}">${t('取消删除')}</button></li>`).join('');
   $('undo-removal').hidden = !state.undo;
 }
 
@@ -370,8 +421,11 @@ function renderReview(target, report, error = '') {
 }
 
 function showRecord(i, partId = '') {
-  if (isRemoved(i)) { $('removed-panel').open = true; $('removed-list').querySelector(`[data-restore-record="${i}"]`)?.focus(); return; }
-  if (!state.graph.nodes.has(i)) return;
+  if (!state.graph.nodes.has(i)) {
+    const owner = removedGroup(i);
+    if (owner === null) { $('removed-panel').open = true; $('removed-list').querySelector(`[data-restore-record="${i}"]`)?.focus(); return; }
+    selectRow(groupEnd(state.graph.groups.get(owner)), {scroll:false});
+  }
   const parts = partsFor(state.entries[i]);
   const part = parts.find(item => item.id === partId);
   if (part) state.filters.add(part.kind);
